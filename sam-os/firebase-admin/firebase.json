@@ -1,0 +1,36 @@
+{
+  "firestore": {
+    "rules": "firestore.rules",
+    "indexes": "firestore.indexes.json"
+  },
+  "auth": {
+    "providers": {
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "SAM OS Access",
+        "supportEmail": "admin@example.com",
+        "authorizedRedirectUris": [
+          "https://YOUR_FIREBASE_PROJECT_ID.firebaseapp.com/__/auth/handler",
+          "https://YOUR_FIREBASE_PROJECT_ID.web.app/__/auth/handler",
+          "http://localhost:5173",
+          "http://localhost"
+        ]
+      }
+    }
+  },
+  "hosting": {
+    "public": "dist",
+    "ignore": [
+      "firebase.json",
+      "**/.*",
+      "**/node_modules/**"
+    ],
+    "rewrites": [
+      {
+        "source": "**",
+        "destination": "/index.html"
+      }
+    ],
+    "cleanUrls": true,
+    "trailingSlash": false
+  }
+}

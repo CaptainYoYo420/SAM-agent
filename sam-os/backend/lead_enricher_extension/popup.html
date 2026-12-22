@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>POS Lead Enricher</title>
+  <style>
+    body { font-family: Arial, sans-serif; width: 320px; padding: 15px; background: #f4f6f8; color: #333; }
+    h2 { font-size: 16px; margin-top: 0; color: #0077cc; }
+    .container { display: flex; flex-direction: column; gap: 10px; }
+    input[type="file"] { border: 1px solid #ccc; padding: 5px; background: #fff; border-radius: 4px; }
+    button { background: #0077cc; color: #fff; border: none; padding: 10px; border-radius: 4px; cursor: pointer; font-weight: bold; }
+    button:hover { background: #005fa3; }
+    #status { font-size: 13px; color: #555; margin-top: 5px; white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <h2>POS Lead Enricher</h2>
+  <div class="container">
+    <label for="csvFile">Select CSV with phone numbers:</label>
+    <input type="file" id="csvFile" accept=".csv">
+    <button id="processBtn">Process Leads</button>
+    <div id="status">Ready. Upload a CSV file containing a column of lead numbers.</div>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

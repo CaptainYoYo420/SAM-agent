@@ -1,0 +1,12 @@
+{
+  "name": "sam-wa-qr-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Linked-device WhatsApp QR WebSocket bridge for SAM OS personal/small-team messaging",
+  "dependencies": {
+    "@whiskeysockets/baileys": "^7.0.0",
+    "pino": "^9.6.0",
+    "qrcode": "^1.5.4"
+  }
+}

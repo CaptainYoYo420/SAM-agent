@@ -1,0 +1,152 @@
+{
+  "name": "sam-os-desktop",
+  "version": "9.1.0",
+  "author": "SAM OS <support@sam-os.app>",
+  "homepage": "https://sam-os.app",
+  "description": "SAM 9.1 Desktop - Autonomous OS & Browser AI Agent (API Replay, Recording Compiler, Unified Live Bridge, Lean Synthesis & 1000-Row Batch Engine)",
+  "main": "./out/main/index.js",
+  "scripts": {
+    "dev": "env -u ELECTRON_RUN_AS_NODE electron-vite dev --noSandbox -- --disable-gpu --no-sandbox --disable-dev-shm-usage",
+    "build": "electron-vite build",
+    "preview": "env -u ELECTRON_RUN_AS_NODE electron-vite preview --noSandbox -- --disable-gpu --no-sandbox --disable-dev-shm-usage",
+    "start": "env -u ELECTRON_RUN_AS_NODE electron out/main/index.js --disable-gpu --no-sandbox --disable-dev-shm-usage",
+    "pack:backend": "node -e \"const{spawnSync}=require('child_process'),fs=require('fs'),p=process.platform==='win32'?(fs.existsSync('backend/venv/Scripts/python.exe')?'backend/venv/Scripts/python.exe':'python'):(fs.existsSync('backend/venv/bin/python3')?'backend/venv/bin/python3':'python3');process.exit(spawnSync(p,['scripts/build_backend.py'],{stdio:'inherit'}).status??1)\"",
+    "dist:linux": "npm run build && npm run pack:backend && electron-builder --linux deb AppImage",
+    "dist:win": "npm run build && npm run pack:backend && electron-builder --win nsis portable",
+    "dist:dir": "npm run build && npm run pack:backend && electron-builder --dir"
+  },
+  "build": {
+    "appId": "com.samos.desktop",
+    "productName": "SAM OS",
+    "asar": true,
+    "directories": {
+      "output": "dist",
+      "buildResources": "resources"
+    },
+    "files": [
+      "out/**/*",
+      "!backend/**/*",
+      "!dist/**/*",
+      "!scripts/**/*",
+      "!firebase-admin/**/*"
+    ],
+    "extraResources": [
+      {
+        "from": "backend/dist/sam-server",
+        "to": "backend/sam-server",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "backend/channels/wa_bridge",
+        "to": "backend/channels/wa_bridge",
+        "filter": [
+          "**/*",
+          "!node_modules/**/*"
+        ]
+      },
+      {
+        "from": "backend/channels/wa_bridge/node_modules",
+        "to": "backend/channels/wa_bridge/node_modules",
+        "filter": [
+          "**/*",
+          "!.cache/**/*"
+        ]
+      },
+      {
+        "from": "resources/samtools-extension",
+        "to": "samtools-extension",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "resources/icon.png",
+        "to": "icon.png"
+      },
+      {
+        "from": "resources/icon.ico",
+        "to": "icon.ico"
+      }
+    ],
+    "linux": {
+      "target": [
+        "deb",
+        "AppImage"
+      ],
+      "category": "Utility",
+      "maintainer": "SAM OS <support@sam-os.app>",
+      "icon": "resources/icon.png",
+      "executableName": "sam-os-desktop",
+      "desktop": {
+        "entry": {
+          "Name": "SAM OS",
+          "Comment": "SAM 9.1 Autonomous OS & Browser Agent",
+          "StartupWMClass": "sam-os-desktop",
+          "Categories": "Utility;Development;"
+        }
+      }
+    },
+    "deb": {
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1",
+        "wmctrl",
+        "xdotool",
+        "xclip"
+      ]
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "resources/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  },
+  "dependencies": {
+    "@xyflow/react": "^13.0.3",
+    "lucide-react": "^0.460.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "react-markdown": "^10.1.0",
+    "remark-gfm": "^4.0.1"
+  },
+  "devDependencies": {
+    "@electron-toolkit/preload": "^3.0.1",
+    "@electron-toolkit/utils": "^3.0.0",
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.1",
+    "@vitejs/plugin-react": "^4.3.4",
+    "autoprefixer": "^10.4.20",
+    "electron": "^33.2.0",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^2.3.0",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.16",
+    "typescript": "^5.7.2"
+  }
+}

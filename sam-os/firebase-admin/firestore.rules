@@ -1,0 +1,183 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model
+// ===============================================================
+//
+// Collection: allowed_users
+// Document ID: {userEmail} (lowercase email address, 3..254 chars)
+// Fields:
+//   - email: string (required, must match lowercase {userEmail}, valid email format, 3..254 chars; immutable)
+//   - active: bool (required; immutable for non-admin users)
+//   - role: string (required, 'admin' | 'user'; immutable for non-admin users)
+//   - name: string (optional, <= 120 chars; immutable for non-admin users)
+//   - notes: string (optional, <= 500 chars; immutable for non-admin users)
+//   - createdAt: timestamp | int (>= 0) | string (1..64 chars) (required; immutable for non-admin users)
+//   - updatedAt: timestamp | int (>= 0) | string (1..64 chars) (required; immutable for non-admin users)
+//   - lastSeenAt: timestamp | int (>= 0) | string (1..64 chars) (optional)
+//   - lastPlatform: string (optional, <= 32 chars)
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the caller is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the caller has a verified email claim
+    function hasVerifiedEmail() {
+      return isAuthenticated() &&
+             'email_verified' in request.auth.token &&
+             request.auth.token.email_verified == true &&
+             'email' in request.auth.token &&
+             request.auth.token.email is string;
+    }
+
+    // Strictly verify bootstrapped admin identity from Firebase Auth token
+    function isAdmin() {
+      return hasVerifiedEmail() &&
+             request.auth.token.email.lower() == 'admin@example.com';
+    }
+
+    // Strictly verify that the caller's verified lowercase email matches the document ID
+    function isSelfByEmail(userEmail) {
+      return hasVerifiedEmail() &&
+             request.auth.token.email.lower() == userEmail;
+    }
+
+    // Validate required fields exist
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    // Validate that the document contains only allowed fields
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    // Validate that specified fields have not changed on update
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    // Validate email format and length bounds
+    function isValidEmail(email) {
+      return email is string &&
+             email.size() >= 3 &&
+             email.size() <= 254 &&
+             email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // Validate optional string field (if present, must be string within length bounds)
+    function isValidOptionalString(data, field, minLen, maxLen) {
+      return !(field in data) ||
+             (data[field] is string &&
+              data[field].size() >= minLen &&
+              data[field].size() <= maxLen);
+    }
+
+    // Validate timestamp-like fields (timestamp, non-negative int, or bounded string)
+    function isValidTimestampValue(val) {
+      return val is timestamp ||
+             (val is int && val >= 0) ||
+             (val is string && val.size() > 0 && val.size() <= 64);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    // Validate allowed_users document schema, types, and size bounds
+    function isValidAllowedUser(data, userEmail) {
+      return hasOnlyAllowedFields(data, [
+               'email',
+               'active',
+               'role',
+               'name',
+               'notes',
+               'createdAt',
+               'updatedAt',
+               'lastSeenAt',
+               'lastPlatform'
+             ]) &&
+             hasRequiredFields(data, [
+               'email',
+               'active',
+               'role',
+               'createdAt',
+               'updatedAt'
+             ]) &&
+             userEmail is string &&
+             userEmail == userEmail.lower() &&
+             isValidEmail(userEmail) &&
+             data.email is string &&
+             data.email == data.email.lower() &&
+             data.email == userEmail &&
+             data.active is bool &&
+             data.role is string &&
+             data.role in ['admin', 'user'] &&
+             isValidOptionalString(data, 'name', 0, 120) &&
+             isValidOptionalString(data, 'notes', 0, 500) &&
+             isValidTimestampValue(data.createdAt) &&
+             isValidTimestampValue(data.updatedAt) &&
+             (!('lastSeenAt' in data) || isValidTimestampValue(data.lastSeenAt)) &&
+             isValidOptionalString(data, 'lastPlatform', 0, 32);
+    }
+
+    // Validate that regular users only modify lastSeenAt and lastPlatform
+    function isValidSelfTelemetryUpdate() {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastSeenAt', 'lastPlatform']) &&
+             areImmutableFieldsUnchanged([
+               'email',
+               'active',
+               'role',
+               'name',
+               'notes',
+               'createdAt',
+               'updatedAt'
+             ]);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    match /allowed_users/{userEmail} {
+      // Admin may get any entry; verified users may only get their own entry
+      allow get: if isAdmin() || isSelfByEmail(userEmail);
+
+      // Only admin may list/query allowed_users
+      allow list: if isAdmin();
+
+      // Only admin may create entries, with full schema validation
+      allow create: if isAdmin() && isValidAllowedUser(request.resource.data, userEmail);
+
+      // Admin may update any entry with full schema validation;
+      // Verified active users may only update lastSeenAt and lastPlatform on their own entry
+      allow update: if isValidAllowedUser(request.resource.data, userEmail) &&
+                       (
+                         isAdmin() ||
+                         (
+                           isSelfByEmail(userEmail) &&
+                           resource.data.active == true &&
+                           isValidSelfTelemetryUpdate()
+                         )
+                       );
+
+      // Only admin may delete entries
+      allow delete: if isAdmin();
+    }
+
+    // Deny all other collections and paths by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

@@ -1,0 +1,214 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SAM — Browser &amp; Live Vision Toolkit</title>
+    <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+    <div class="app-container">
+        <!-- ═══ Header ═══ -->
+        <header class="app-header">
+            <div class="header-top">
+                <div class="header-brand">
+                    <img src="icons/icon32.png" alt="SAM" style="width:20px;height:20px;border-radius:5px;vertical-align:middle;margin-right:6px;" />
+                    <span class="logo">SAM</span>
+                    <span class="version">v9.1</span>
+                </div>
+                <div id="wsStatusPill" class="ws-status-pill" title="Click to go to WebSocket tab">
+                    <span class="dot"></span>
+                    <span id="wsStatusLabel">Disconnected</span>
+                </div>
+            </div>
+            <div class="tab-bar">
+                <button class="tab-btn active" data-tab="elements">🔍 Elements</button>
+                <button class="tab-btn" data-tab="text">📖 Text</button>
+                <button class="tab-btn" data-tab="recorder">🔴 Recorder</button>
+                <button class="tab-btn" data-tab="vision">👁️ Vision</button>
+                <button class="tab-btn" data-tab="ws">⚡ WS</button>
+            </div>
+        </header>
+
+        <main class="app-body">
+            <!-- ═══ Elements Scanner Tab ═══ -->
+            <section id="elements-tab" class="tab-content active">
+                <div class="scanner-panel">
+                    <h3>🔍 Element & Link Scanner</h3>
+                    <p class="desc">Scan for all interactive elements: buttons, text fields, dropdowns, checkboxes, links.</p>
+
+                    <button id="scanElementsBtn" class="btn-primary mb-12">📱 Scan Active Page</button>
+
+                    <div class="controls-row">
+                        <select id="simulateKeySelect" class="control-select">
+                            <option value="Enter">Enter</option>
+                            <option value="Tab">Tab</option>
+                            <option value="Escape">Escape</option>
+                            <option value="ArrowDown">Arrow Down</option>
+                            <option value="ArrowUp">Arrow Up</option>
+                            <option value="Backspace">Backspace</option>
+                            <option value="Space">Space</option>
+                        </select>
+                        <button id="simulateKeyBtn" class="btn-secondary">⌨️ Press Key</button>
+                    </div>
+
+                    <div id="elementsLoading" class="scan-loading">
+                        <div class="spinner"></div>
+                        <p>Scanning elements...</p>
+                    </div>
+
+                    <div id="elementsResults" class="hidden">
+                        <div class="results-bar">
+                            <span id="elementsCount" class="results-count"></span>
+                            <div class="results-actions">
+                                <button id="resetElementsBtn" class="btn-secondary">Reset</button>
+                            </div>
+                        </div>
+                        <div id="elementsList" class="elements-list"></div>
+                    </div>
+
+                    <p id="elementsStatus" class="status-msg"></p>
+                </div>
+            </section>
+
+            <!-- ═══ Text Scanner Tab ═══ -->
+            <section id="text-tab" class="tab-content">
+                <div class="scanner-panel">
+                    <h3>📄 Page Text Scanner</h3>
+                    <p class="desc">Extract all visible text from the current page.</p>
+
+                    <div class="controls-row mb-12">
+                        <input type="text" id="textSearchInput" placeholder="Search text..." class="control-input">
+                        <select id="textFilterSelect" class="control-select" style="max-width: 120px;">
+                            <option value="all">All Types</option>
+                            <option value="heading">Headings</option>
+                            <option value="paragraph">Paragraphs</option>
+                            <option value="list">Lists</option>
+                            <option value="input">Inputs</option>
+                        </select>
+                    </div>
+
+                    <button id="scanTextBtn" class="btn-primary mb-12">📝 Extract Page Text</button>
+
+                    <div id="textLoading" class="scan-loading">
+                        <div class="spinner"></div>
+                        <p>Extracting text...</p>
+                    </div>
+
+                    <div id="textResults" class="hidden">
+                        <div class="results-bar">
+                            <span id="textCount" class="results-count"></span>
+                            <div class="results-actions">
+                                <button id="copyAllTextBtn" class="btn-secondary">📋 Copy All</button>
+                                <button id="resetTextBtn" class="btn-secondary">Reset</button>
+                            </div>
+                        </div>
+                        <div id="textList" class="elements-list"></div>
+                    </div>
+
+                    <p id="textStatus" class="status-msg"></p>
+                </div>
+            </section>
+
+            <!-- ═══ Recorder Tab ═══ -->
+            <section id="recorder-tab" class="tab-content">
+                <div class="scanner-panel">
+                    <h3>🔴 DevTools Browser Recorder</h3>
+                    <p class="desc">Record your clicks, typing, and navigation, then generate executable Puppeteer & DevTools Recorder scripts.</p>
+
+                    <div class="controls-row mb-12">
+                        <button id="startRecordingBtn" class="btn-primary" style="background: linear-gradient(135deg, #ef4444, #dc2626);">⏺️ Start Recording</button>
+                        <button id="stopRecordingBtn" class="btn-danger hidden">⏹️ Stop & Export Script</button>
+                    </div>
+
+                    <div id="recorderStatusBox" class="hidden" style="background: rgba(239, 68, 68, 0.1); border: 1px solid rgba(239, 68, 68, 0.3); border-radius: 8px; padding: 12px; margin-bottom: 12px;">
+                        <div style="display: flex; align-items: center; gap: 8px; color: #f87171; font-weight: 600; font-size: 0.82rem;">
+                            <span style="display:inline-block; width:8px; height:8px; border-radius:50%; background:#ef4444;"></span>
+                            Recording in progress... Interact with the tab.
+                        </div>
+                    </div>
+
+                    <div id="recorderResults" class="hidden">
+                        <div class="results-bar">
+                            <span id="recorderStepCount" class="results-count" style="font-weight: 600;"></span>
+                            <div class="results-actions">
+                                <button id="copyScriptBtn" class="btn-secondary">📋 Copy Script</button>
+                                <button id="copyJsonBtn" class="btn-secondary">📄 Copy JSON</button>
+                            </div>
+                        </div>
+                        <textarea id="recorderScriptOutput" class="control-input" style="height: 180px; font-family: monospace; font-size: 0.72rem; white-space: pre; margin-top: 8px;" readonly></textarea>
+                    </div>
+
+                    <p id="recorderStatus" class="status-msg"></p>
+                </div>
+            </section>
+
+            <!-- ═══ Vision Scanner Tab ═══ -->
+            <section id="vision-tab" class="tab-content">
+                <div class="scanner-panel">
+                    <h3>👁️ Vision Scanner</h3>
+                    <p class="desc">Capture a screenshot of the active tab. Can be sent to AI for visual analysis.</p>
+
+                    <button id="captureScreenshotBtn" class="btn-primary mb-12">📸 Capture Screenshot</button>
+
+                    <div id="visionLoading" class="scan-loading">
+                        <div class="spinner"></div>
+                        <p>Capturing...</p>
+                    </div>
+
+                    <div id="screenshotPreview" class="screenshot-preview">
+                        <img id="screenshotImg" alt="Screenshot preview">
+                    </div>
+
+                    <div id="visionResults" class="hidden">
+                        <div class="results-bar">
+                            <span class="results-count" style="font-weight: 600;">Screenshot Captured</span>
+                            <div class="results-actions">
+                                <button id="copyScreenshotBtn" class="btn-secondary">📋 Copy Base64</button>
+                                <button id="resetVisionBtn" class="btn-secondary">Reset</button>
+                            </div>
+                        </div>
+                        <div id="screenshotInfo" class="vision-summary"></div>
+                    </div>
+
+                    <p id="visionStatus" class="status-msg"></p>
+                </div>
+            </section>
+
+            <!-- ═══ WebSocket Tab ═══ -->
+            <section id="ws-tab" class="tab-content">
+                <div class="scanner-panel">
+                    <h3>⚡ WebSocket Bridge</h3>
+                    <p class="desc">Connect to an AI agent's WebSocket server to receive remote commands.</p>
+
+                    <div class="ws-config">
+                        <div class="ws-url-row">
+                            <input type="text" id="wsUrlInput" class="control-input" placeholder="ws://localhost:7331" value="ws://localhost:7331">
+                            <button id="wsConnectBtn" class="btn-primary" style="width: auto; padding: 8px 16px;">Connect</button>
+                            <button id="wsDisconnectBtn" class="btn-danger hidden" style="padding: 8px 12px;">Disconnect</button>
+                        </div>
+                    </div>
+
+                    <h3 style="margin-bottom: 8px;">📡 Live Log</h3>
+                    <div id="wsLog" class="ws-log">
+                        <div class="ws-log-entry" style="color: var(--text-muted); text-align: center; padding: 16px;">
+                            No messages yet. Connect to a WebSocket server to begin.
+                        </div>
+                    </div>
+
+                    <div class="ws-test-area">
+                        <h3 style="margin-bottom: 6px; margin-top: 12px;">🧪 Test Command</h3>
+                        <textarea id="wsTestInput" placeholder='{"action": "SCAN_DOM_ELEMENTS", "payload": {}}'></textarea>
+                        <button id="wsSendTestBtn" class="btn-primary" style="font-size: 0.78rem;">Send Test Command</button>
+                    </div>
+
+                    <p id="wsStatus" class="status-msg"></p>
+                </div>
+            </section>
+        </main>
+    </div>
+
+    <script src="purify.min.js"></script>
+    <script src="popup.js"></script>
+</body>
+</html>

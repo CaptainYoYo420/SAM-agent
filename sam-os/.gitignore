@@ -1,0 +1,35 @@
+# Build artifacts & installers
+dist/
+dist-exe/
+out/
+release/
+
+# Python virtualenvs & PyInstaller outputs
+backend/venv/
+backend/.venv/
+backend/dist/
+backend/build/
+backend/__pycache__/
+**/__pycache__/
+*.py[cod]
+
+# Local WhatsApp QR bridge deps & caches
+backend/channels/wa_bridge/node_modules/
+backend/channels/wa_bridge/.cache/
+
+# Node dependencies & logs
+node_modules/
+firebase-admin/node_modules/
+firebase-admin/dist/
+.firebase/
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Stray dev/scratch artifacts in backend
+backend/AI_Courses_2026.xlsx
+backend/system_design_blueprint.pdf
+backend/tech_news_snapshot.png
+backend/wps_content.png
+backend/sample.txt
+backend/"/
