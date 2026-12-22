@@ -3160,8 +3160,17 @@ Return ONLY a valid JSON object matching the schema below. Do not include markdo
             if ai_client:
                 try:
                     system_inst = "You are SAM's Context Compression Engine. Preserve exact completed-step checklists and technical facts cleanly."
+                    # Never let a background compaction hiccup overwrite the user's active chat model/key.
+                    gen_kwargs: Dict[str, Any] = {"prompt": prompt, "system_instruction": system_inst}
+                    try:
+                        import inspect
+                        sig = inspect.signature(ai_client.generate).parameters
+                        if "persist_switch" in sig:
+                            gen_kwargs["persist_switch"] = False
+                    except Exception:
+                        pass
                     cand_summary = await asyncio.wait_for(
-                        ai_client.generate(prompt=prompt, system_instruction=system_inst),
+                        ai_client.generate(**gen_kwargs),
                         timeout=35.0,
                     )
                     cand_summary = (cand_summary or "").strip()

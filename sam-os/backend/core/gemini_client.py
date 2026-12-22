@@ -12,13 +12,14 @@ from google.genai import types
 
 logger = logging.getLogger("gemini_client")
 
-# Fail-fast HTTP / per-attempt ceilings so stalled failover models do not leave the UI stuck in "Thinking..."
-_SDK_HTTP_TIMEOUT_SECONDS = float(os.environ.get("SAM_LLM_HTTP_TIMEOUT_SECONDS", "25") or "25")
+# Bounded HTTP / per-attempt ceilings so stalled failover models do not leave the UI stuck in "Thinking..."
+# Default raised from 25/28s to 45/50s so heavy gemini-helium / large page-context turns do not prematurely fail over.
+_SDK_HTTP_TIMEOUT_SECONDS = float(os.environ.get("SAM_LLM_HTTP_TIMEOUT_SECONDS", "45") or "45")
 _CANDIDATE_FAILOVER_TIMEOUT_SECONDS = float(
-    os.environ.get("SAM_CANDIDATE_FAILOVER_TIMEOUT_SECONDS", "28") or "28"
+    os.environ.get("SAM_CANDIDATE_FAILOVER_TIMEOUT_SECONDS", "50") or "50"
 )
 _SINGLE_CANDIDATE_TIMEOUT_SECONDS = float(
-    os.environ.get("SAM_SINGLE_CANDIDATE_TIMEOUT_SECONDS", "45") or "45"
+    os.environ.get("SAM_SINGLE_CANDIDATE_TIMEOUT_SECONDS", "60") or "60"
 )
 
 
@@ -857,6 +858,7 @@ class GeminiClient:
         system_instruction: str = "",
         thinking_budget: Optional[int] = None,
         on_model_switch: Optional[Callable[[dict[str, Any]], Any]] = None,
+        persist_switch: bool = True,
     ) -> str:
         """
         Generate response using active provider/model/key and auto-failover sequence.
@@ -911,7 +913,10 @@ class GeminiClient:
                             logger.info(
                                 f"Auto-switched from {initial_prov}/{initial_model} to {provider}/{model}."
                             )
-                            self._apply_active_target(cand)
+                            if persist_switch:
+                                self._apply_active_target(cand)
+                            else:
+                                self._restore_active_target(snap)
                         return res
                     last_error = str(res or f"⚠️ {provider}/{model} returned an empty response.")
                 except asyncio.TimeoutError:
