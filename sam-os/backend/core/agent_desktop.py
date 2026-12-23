@@ -79,21 +79,64 @@ def detect_os_key() -> str:
 
 def _candidate_bin_dirs() -> List[Path]:
     home = Path.home()
-    dirs = [
+    dirs: List[Path] = [
+        home / ".local" / "node" / "bin",
         home / ".npm-global" / "bin",
         home / ".local" / "bin",
         home / ".volta" / "bin",
+        home / ".asdf" / "shims",
+        home / ".mise" / "shims",
+        home / ".local" / "share" / "mise" / "shims",
+    ]
+    # Include nvm / fnm versioned Node bins (newest first) for GUI launchers with stripped PATH
+    for pattern in (
+        ".nvm/versions/node/*/bin",
+        ".fnm/node-versions/*/installation/bin",
+        ".local/share/fnm/node-versions/*/installation/bin",
+    ):
+        try:
+            matches = sorted(home.glob(pattern), reverse=True)
+            dirs.extend(matches)
+        except Exception:
+            pass
+    dirs.extend([
+        Path("/home/linuxbrew/.linuxbrew/bin"),
         Path("/usr/local/bin"),
         Path("/opt/homebrew/bin"),
-    ]
+        Path("/snap/bin"),
+    ])
     if os.name == "nt":
-        appdata = os.environ.get("APPDATA")
-        local_appdata = os.environ.get("LOCALAPPDATA")
-        if appdata:
-            dirs.append(Path(appdata) / "npm")
-        if local_appdata:
-            dirs.append(Path(local_appdata) / "Programs" / "agent-desktop")
+        for env_key, rel in (
+            ("APPDATA", "npm"),
+            ("LOCALAPPDATA", r"Programs\agent-desktop"),
+            ("ProgramFiles", "nodejs"),
+            ("ProgramFiles(x86)", "nodejs"),
+            ("NVM_SYMLINK", ""),
+        ):
+            val = os.environ.get(env_key)
+            if val:
+                dirs.append(Path(val) / rel if rel else Path(val))
     return dirs
+
+
+def _build_subprocess_env(extra_bins: Optional[List[Optional[str]]] = None) -> Dict[str, str]:
+    """Ensures node/npm/agent-desktop dirs are on PATH even when launched from a GUI desktop icon."""
+    env = os.environ.copy()
+    existing_parts = [p for p in env.get("PATH", "").split(os.pathsep) if p]
+    prepend: List[str] = []
+    seen = set(existing_parts)
+    for b in extra_bins or []:
+        if b:
+            parent = str(Path(b).resolve().parent)
+            if parent not in seen and parent not in prepend:
+                prepend.append(parent)
+    for d in _candidate_bin_dirs():
+        ds = str(d)
+        if d.exists() and ds not in seen and ds not in prepend:
+            prepend.append(ds)
+    if prepend:
+        env["PATH"] = os.pathsep.join(prepend + existing_parts)
+    return env
 
 
 def _find_binary(name: str) -> Optional[str]:
@@ -132,6 +175,7 @@ def get_agent_desktop_status(force_refresh: bool = False) -> Dict[str, Any]:
 
     version = ""
     status_output = ""
+    sub_env = _build_subprocess_env([binary, npm_bin, node_bin, brew_bin])
     if binary:
         try:
             proc = subprocess.run(
@@ -140,6 +184,7 @@ def get_agent_desktop_status(force_refresh: bool = False) -> Dict[str, Any]:
                 text=True,
                 timeout=6,
                 check=False,
+                env=sub_env,
             )
             out = (proc.stdout or proc.stderr or "").strip()
             version = out.splitlines()[0].strip() if out else ""
@@ -153,6 +198,7 @@ def get_agent_desktop_status(force_refresh: bool = False) -> Dict[str, Any]:
                 text=True,
                 timeout=8,
                 check=False,
+                env=sub_env,
             )
             status_output = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")).strip()[:800]
         except Exception as e:
@@ -272,6 +318,7 @@ def install_agent_desktop(method: str = "auto", target_os: str = "auto") -> Dict
         }
 
     logger.info("Installing agent-desktop (os=%s, method=%s): %s", req_os, chosen_method, " ".join(cmd))
+    sub_env = _build_subprocess_env([cmd[0], npm_bin, _find_binary("node"), brew_bin])
     try:
         proc = subprocess.run(
             cmd,
@@ -279,6 +326,7 @@ def install_agent_desktop(method: str = "auto", target_os: str = "auto") -> Dict
             text=True,
             timeout=180,
             check=False,
+            env=sub_env,
             shell=(os.name == "nt" and str(cmd[0]).lower().endswith(".cmd")),
         )
         combined = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")).strip()
@@ -296,6 +344,7 @@ def install_agent_desktop(method: str = "auto", target_os: str = "auto") -> Dict
                 text=True,
                 timeout=90,
                 check=False,
+                env=sub_env,
                 shell=(os.name == "nt" and str(npm_bin).lower().endswith(".cmd")),
             )
             combined += "\n" + ((rb.stdout or "") + ("\n" + rb.stderr if rb.stderr else "")).strip()
