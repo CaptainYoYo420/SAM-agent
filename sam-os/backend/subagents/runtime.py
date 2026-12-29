@@ -320,6 +320,93 @@ def _collect_shared_artifacts_context(
     return items, ("\n".join(lines) if lines else "(No shared artifacts published yet)")
 
 
+def format_node_tool_detail(res: Any, kind: str = "", limit: int = 6000) -> str:
+    """Serialize full custom node execution results (raw_result, outputs, error, logs) cleanly for LLM consumption."""
+    if not isinstance(res, dict):
+        txt = str(res or "").strip()
+        return txt[:limit] if txt else (f"Node {kind} finished." if kind else "Node finished.")
+
+    def _compact(obj: Any, depth: int = 0) -> Any:
+        if depth > 6:
+            return "..."
+        if isinstance(obj, str):
+            if len(obj) > 1800:
+                return obj[:1800] + f"... ({len(obj)} chars)"
+            return obj
+        if isinstance(obj, list):
+            trimmed = [_compact(item, depth + 1) for item in obj[:50]]
+            if len(obj) > 50:
+                trimmed.append(f"... ({len(obj) - 50} more items)")
+            return trimmed
+        if isinstance(obj, dict):
+            out: Dict[str, Any] = {}
+            for k, v in obj.items():
+                kl = str(k).lower()
+                if isinstance(v, str) and len(v) > 256 and ("base64" in kl or kl in ("b64", "data_url", "raw_bytes")):
+                    out[k] = f"<omitted binary/base64: {len(v)} chars>"
+                else:
+                    out[k] = _compact(v, depth + 1)
+            return out
+        return obj
+
+    status = str(res.get("status") or "").strip().lower()
+    remarks = str(res.get("remarks") or "").strip()
+    error = str(res.get("error") or "").strip()
+    outputs = res.get("outputs")
+    raw_result = res.get("raw_result")
+    logs = res.get("logs") or []
+
+    parts: List[str] = []
+    if status == "failed" and error:
+        parts.append(error)
+    elif remarks:
+        parts.append(remarks)
+
+    payload_extras: Dict[str, Any] = {}
+    if isinstance(outputs, dict) and outputs:
+        payload_extras["outputs"] = _compact(outputs)
+    if isinstance(raw_result, dict) and raw_result:
+        filtered_raw = {
+            k: v
+            for k, v in raw_result.items()
+            if k not in ("status", "next_handle", "logs")
+            and not (k == "remarks" and str(v or "").strip() == remarks)
+            and not (k == "outputs" and v == outputs)
+            and not (k == "error" and str(v or "").strip() == error)
+        }
+        if filtered_raw:
+            payload_extras["result"] = _compact(filtered_raw)
+
+    if payload_extras:
+        # Avoid duplicating identical JSON if executor already put JSON(raw_result) into remarks
+        raw_json = ""
+        if "result" in payload_extras:
+            try:
+                raw_json = json.dumps(payload_extras["result"], ensure_ascii=False, default=str)
+            except Exception:
+                raw_json = str(payload_extras["result"])
+        if len(payload_extras) == 1 and "result" in payload_extras and remarks and (
+            remarks == raw_json or raw_json.startswith(remarks.replace("... (truncated)", ""))
+        ):
+            parts = [raw_json]
+        else:
+            try:
+                parts.append(json.dumps(payload_extras, ensure_ascii=False, default=str))
+            except Exception:
+                parts.append(str(payload_extras))
+
+    if (status == "failed" or not parts) and logs:
+        tail_logs = "\n".join(str(x) for x in logs[-12:])
+        parts.append(f"Logs:\n{tail_logs}")
+
+    if not parts:
+        return f"Node {kind} finished." if kind else "Node finished."
+    combined = "\n".join(p for p in parts if p).strip()
+    if len(combined) > limit:
+        combined = combined[:limit] + f"\n... (truncated at {limit} chars)"
+    return combined
+
+
 class SubagentRuntime:
     """
     Production ReAct execution engine shared by all template-based specialist subagents.
@@ -649,9 +736,10 @@ class SubagentRuntime:
                         self._projects.record_artifact(project_id, art)
                 except Exception:
                     pass
+            detail_txt = format_node_tool_detail(res, kind=tool_name, limit=6000)
             return {
                 "status": "success" if res.get("status") == "success" else "failed",
-                "remarks": res.get("remarks") or res.get("error") or f"Node {tool_name} finished.",
+                "remarks": detail_txt,
                 "result": res,
             }
 
@@ -1112,8 +1200,13 @@ class SubagentRuntime:
                         detail_txt = json.dumps(raw_res, ensure_ascii=False)
                     else:
                         detail_txt = remarks
-                        if isinstance(raw_res, dict) and raw_res.get("output"):
-                            detail_txt = f"{remarks}\n{raw_res['output']}".strip()
+                        if isinstance(raw_res, dict):
+                            if raw_res.get("output"):
+                                detail_txt = f"{remarks}\n{raw_res['output']}".strip()
+                            elif "raw_result" in raw_res or "outputs" in raw_res:
+                                node_detail = format_node_tool_detail(raw_res, kind=tname, limit=6000)
+                                if node_detail and len(node_detail) > len(detail_txt):
+                                    detail_txt = node_detail
 
                     step_entry = {
                         "step_num": len(accumulated_steps) + 1,

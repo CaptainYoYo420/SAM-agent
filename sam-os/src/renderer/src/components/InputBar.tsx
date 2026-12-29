@@ -25,6 +25,7 @@ import {
   Bot,
   ArrowUp,
   SlidersHorizontal,
+  Layers,
 } from 'lucide-react'
 import LiveTextareaOverlay from './LiveTextareaOverlay'
 import { useOptionalLiveVoice } from '../context/LiveVoiceContext'
@@ -35,13 +36,17 @@ import {
   MentionFile,
   MentionOption,
   MentionSubagent,
+  MentionToolGroup,
   SlashAutomationItem,
   detectTriggerAtCursor,
   extractUnresolvedAtTokens,
   fetchMentionSubagents,
+  fetchMentionToolGroups,
   fetchSlashAutomations,
   filterSlashAutomationsForQuery,
   filterSubagentsForMention,
+  filterToolGroupsForMention,
+  normalizeGroupMentionToken,
   replaceMentionToken,
 } from '../utils/mentions'
 
@@ -140,16 +145,19 @@ const InputBar: React.FC<InputBarProps> = ({
   const [isWakePanelOpen, setIsWakePanelOpen] = useState(false)
   const wakePanelRef = useRef<HTMLDivElement>(null)
 
-  // Mentions autocomplete state (Subagents + Files/Folders)
+  // Mentions autocomplete state (Subagents + Tool Groups + Files/Folders)
   const [mentionActive, setMentionActive] = useState(false)
   const [mentionQuery, setMentionQuery] = useState('')
   const [mentionStartIndex, setMentionStartIndex] = useState<number>(-1)
   const [suggestedFiles, setSuggestedFiles] = useState<MentionFile[]>([])
   const [suggestedSubagents, setSuggestedSubagents] = useState<MentionSubagent[]>([])
+  const [suggestedToolGroups, setSuggestedToolGroups] = useState<MentionToolGroup[]>([])
   const [selectedIndex, setSelectedIndex] = useState(0)
   const [mentionsMap, setMentionsMap] = useState<Record<string, string>>({})
   const allSubagentsRef = useRef<MentionSubagent[]>([])
   const mentionedSubagentsRef = useRef<Set<string>>(new Set())
+  const allToolGroupsRef = useRef<MentionToolGroup[]>([])
+  const mentionedToolGroupsRef = useRef<Set<string>>(new Set())
 
   // Slash (/) Samscripts & Nodes autocomplete state
   const [slashActive, setSlashActive] = useState(false)
@@ -202,6 +210,9 @@ const InputBar: React.FC<InputBarProps> = ({
     const unsubEvents = liveVoice?.subscribeEvents((evt) => {
       if (evt.type === 'workflow_updated' || evt.type === 'addons_updated') {
         refreshSlashCatalog()
+        fetchMentionToolGroups().then((grps) => {
+          if (active && grps.length > 0) allToolGroupsRef.current = grps
+        })
       }
     })
 
@@ -248,24 +259,25 @@ const InputBar: React.FC<InputBarProps> = ({
     }
   }, [slashActive, slashQuery, slashSyncTick])
 
-  // Pre-warm subagent handles so typing @ shows specialists without delay
+  // Pre-warm subagent handles and tool/node groups so typing @ shows both without delay
   useEffect(() => {
     let active = true
-    fetchMentionSubagents().then((subs) => {
-      if (active && subs.length > 0) {
-        allSubagentsRef.current = subs
-      }
+    Promise.all([fetchMentionSubagents(), fetchMentionToolGroups()]).then(([subs, grps]) => {
+      if (!active) return
+      if (subs.length > 0) allSubagentsRef.current = subs
+      if (grps.length > 0) allToolGroupsRef.current = grps
     })
     return () => {
       active = false
     }
   }, [])
 
-  // Debounced subagent + file search when typing @query
+  // Debounced subagent + tool group + file search when typing @query
   useEffect(() => {
     if (!mentionActive) {
       setSuggestedFiles([])
       setSuggestedSubagents([])
+      setSuggestedToolGroups([])
       return
     }
 
@@ -273,12 +285,17 @@ const InputBar: React.FC<InputBarProps> = ({
       setSuggestedSubagents(filterSubagentsForMention(allSubagentsRef.current, mentionQuery))
       setSelectedIndex(0)
     }
+    if (allToolGroupsRef.current.length > 0) {
+      setSuggestedToolGroups(filterToolGroupsForMention(allToolGroupsRef.current, mentionQuery))
+      setSelectedIndex(0)
+    }
 
     let cancelled = false
     const timer = setTimeout(async () => {
       try {
-        const [subs, filesRes] = await Promise.all([
+        const [subs, grps, filesRes] = await Promise.all([
           fetchMentionSubagents(),
+          fetchMentionToolGroups(),
           window.samAPI?.searchFiles ? window.samAPI.searchFiles(mentionQuery) : Promise.resolve(null),
         ])
         if (cancelled) return
@@ -289,6 +306,14 @@ const InputBar: React.FC<InputBarProps> = ({
           setSuggestedSubagents(filterSubagentsForMention(allSubagentsRef.current, mentionQuery))
         } else {
           setSuggestedSubagents([])
+        }
+        if (grps.length > 0) {
+          allToolGroupsRef.current = grps
+          setSuggestedToolGroups(filterToolGroupsForMention(grps, mentionQuery))
+        } else if (allToolGroupsRef.current.length > 0) {
+          setSuggestedToolGroups(filterToolGroupsForMention(allToolGroupsRef.current, mentionQuery))
+        } else {
+          setSuggestedToolGroups([])
         }
         if (filesRes?.success && Array.isArray(filesRes.files)) {
           setSuggestedFiles(filesRes.files)
@@ -310,9 +335,10 @@ const InputBar: React.FC<InputBarProps> = ({
   const mentionOptions: MentionOption[] = React.useMemo(
     () => [
       ...suggestedSubagents.map((subagent) => ({ kind: 'subagent' as const, subagent })),
+      ...suggestedToolGroups.map((group) => ({ kind: 'tool_group' as const, group })),
       ...suggestedFiles.map((file) => ({ kind: 'file' as const, file })),
     ],
-    [suggestedSubagents, suggestedFiles]
+    [suggestedSubagents, suggestedToolGroups, suggestedFiles]
   )
 
   useEffect(() => {
@@ -378,12 +404,19 @@ const InputBar: React.FC<InputBarProps> = ({
     const afterCursor = input.slice(cursorPos)
 
     const mentionToken =
-      option.kind === 'subagent' ? `@${option.subagent.handle}` : `@${option.file.name}`
+      option.kind === 'subagent'
+        ? `@${option.subagent.handle}`
+        : option.kind === 'tool_group'
+        ? `@${normalizeGroupMentionToken(option.group.name)}`
+        : `@${option.file.name}`
     const nextInput = `${beforeAt}${mentionToken} ${afterCursor}`
     setInput(nextInput)
 
     if (option.kind === 'subagent') {
       mentionedSubagentsRef.current.add(option.subagent.handle.toLowerCase())
+    } else if (option.kind === 'tool_group') {
+      mentionedToolGroupsRef.current.add(normalizeGroupMentionToken(option.group.name).toLowerCase())
+      mentionedToolGroupsRef.current.add(option.group.name.toLowerCase())
     } else {
       const targetPath = option.file.path
       setMentionsMap((prev) => ({
@@ -417,20 +450,35 @@ const InputBar: React.FC<InputBarProps> = ({
       resolvedText = replaceMentionToken(resolvedText, token, fullPath)
     }
 
-    const knownSubagentHandles = new Set<string>(['sam', ...mentionedSubagentsRef.current])
+    const knownReservedTokens = new Set<string>([
+      'sam',
+      ...mentionedSubagentsRef.current,
+      ...mentionedToolGroupsRef.current,
+    ])
     let knownList = allSubagentsRef.current
     if (knownList.length === 0 && resolvedText.includes('@')) {
       knownList = await fetchMentionSubagents()
       if (knownList.length > 0) allSubagentsRef.current = knownList
     }
     for (const s of knownList) {
-      if (s?.handle) knownSubagentHandles.add(s.handle.toLowerCase())
+      if (s?.handle) knownReservedTokens.add(s.handle.toLowerCase())
+    }
+    let knownGroupList = allToolGroupsRef.current
+    if (knownGroupList.length === 0 && resolvedText.includes('@')) {
+      knownGroupList = await fetchMentionToolGroups()
+      if (knownGroupList.length > 0) allToolGroupsRef.current = knownGroupList
+    }
+    for (const g of knownGroupList) {
+      if (g?.name) {
+        knownReservedTokens.add(g.name.toLowerCase())
+        knownReservedTokens.add(normalizeGroupMentionToken(g.name).toLowerCase())
+      }
     }
 
     const remainingTokens = extractUnresolvedAtTokens(resolvedText)
     if (remainingTokens.length > 0 && window.samAPI?.searchFiles) {
       for (const queryName of remainingTokens) {
-        if (knownSubagentHandles.has(queryName.toLowerCase())) {
+        if (knownReservedTokens.has(queryName.toLowerCase())) {
           continue
         }
         try {
@@ -451,6 +499,7 @@ const InputBar: React.FC<InputBarProps> = ({
     setMentionActive(false)
     setMentionsMap({})
     mentionedSubagentsRef.current.clear()
+    mentionedToolGroupsRef.current.clear()
     if (artifactQuote && onClearArtifactQuote) {
       onClearArtifactQuote()
     }
@@ -581,12 +630,12 @@ const InputBar: React.FC<InputBarProps> = ({
           </div>
         )}
 
-        {/* Floating @ Mention Autocomplete Popover (Subagents + Files/Folders) */}
+        {/* Floating @ Mention Autocomplete Popover (Subagents + Tool Groups + Files/Folders) */}
         {mentionActive && mentionOptions.length > 0 && (
           <div className="sam-popover-enter absolute bottom-full mb-2 left-0 right-0 max-w-3xl mx-auto bg-white rounded-xl shadow-xl border border-slate-200 overflow-hidden z-50 max-h-64 flex flex-col">
             <div className="px-3 py-2 bg-slate-50 border-b border-slate-200 flex items-center justify-between text-[0.6875rem] font-semibold text-slate-700 font-mono">
               <span className="flex items-center gap-1.5">
-                <span className="text-[#0e7490] font-bold">@</span> Mention Subagent, File or Folder
+                <span className="text-[#0e7490] font-bold">@</span> Mention Subagent, Tool Group, File or Folder
               </span>
               <span className="text-[0.625rem] text-slate-400">↑↓ to navigate • ↵ or Tab to select</span>
             </div>
@@ -594,10 +643,10 @@ const InputBar: React.FC<InputBarProps> = ({
             <div className="overflow-y-auto p-1.5 space-y-0.5">
               {mentionOptions.map((option, idx) => {
                 const isSelected = idx === Math.min(selectedIndex, mentionOptions.length - 1)
-                const isFirstSubagent = option.kind === 'subagent' && idx === 0
-                const isFirstFile =
-                  option.kind === 'file' &&
-                  (idx === 0 || mentionOptions[idx - 1]?.kind === 'subagent')
+                const prevKind = idx > 0 ? mentionOptions[idx - 1]?.kind : null
+                const isFirstSubagent = option.kind === 'subagent' && prevKind !== 'subagent'
+                const isFirstGroup = option.kind === 'tool_group' && prevKind !== 'tool_group'
+                const isFirstFile = option.kind === 'file' && prevKind !== 'file'
 
                 if (option.kind === 'subagent') {
                   const sub = option.subagent
@@ -650,6 +699,58 @@ const InputBar: React.FC<InputBarProps> = ({
 
                         <span className="text-[10px] font-mono flex-shrink-0 text-slate-400">
                           {nodeCount > 0 ? `${nodeCount} node${nodeCount === 1 ? '' : 's'}` : 'built-in'}
+                        </span>
+                      </button>
+                    </React.Fragment>
+                  )
+                }
+
+                if (option.kind === 'tool_group') {
+                  const grp = option.group
+                  const token = normalizeGroupMentionToken(grp.name)
+                  const itemWord = grp.source === 'tool_group' ? 'tool' : 'node'
+                  const previewStr = (grp.items_preview || []).join(', ')
+                  return (
+                    <React.Fragment key={`tool_group:${grp.source}:${grp.name}`}>
+                      {isFirstGroup && (
+                        <div className="px-2.5 pt-1.5 pb-0.5 text-[9px] font-bold uppercase tracking-wider text-teal-600">
+                          Tool &amp; Node Groups
+                        </div>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => selectMention(option)}
+                        onMouseEnter={() => setSelectedIndex(idx)}
+                        className={`w-full flex items-center justify-between gap-2.5 px-3 py-2 rounded-lg text-left transition cursor-pointer btn-tactile ${
+                          isSelected
+                            ? 'bg-teal-50 text-teal-950 font-medium border-l-2 border-teal-600'
+                            : 'hover:bg-slate-50 text-slate-700'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <Layers size={15} className="text-teal-600 flex-shrink-0" />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span
+                                className={`text-xs font-mono font-bold ${
+                                  isSelected ? 'text-teal-700' : 'text-slate-900'
+                                }`}
+                              >
+                                @{token}
+                              </span>
+                              <span className="text-[9px] px-1.5 py-0.2 rounded font-mono bg-teal-100 text-teal-700 border border-teal-200 uppercase">
+                                Group · {grp.count || 0} {itemWord}
+                                {grp.count === 1 ? '' : 's'}
+                              </span>
+                            </div>
+                            <p className="text-[10px] truncate text-slate-500 font-mono">
+                              {previewStr || `Import all ${grp.name} ${itemWord}s at once`}
+                            </p>
+                          </div>
+                        </div>
+
+                        <span className="text-[10px] font-mono flex-shrink-0 text-teal-600">
+                          Import all
                         </span>
                       </button>
                     </React.Fragment>

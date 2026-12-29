@@ -37,6 +37,7 @@ interface PreviewPayload {
   ext: string
   size_bytes: number
   file_url: string
+  preview_url?: string
   kind: 'spreadsheet' | 'docx' | 'pptx' | 'pdf' | 'image' | 'video' | 'audio' | 'html' | 'markdown' | 'code'
   content?: string
   sheets?: Array<{ name: string; headers: string[]; rows: string[][]; total_rows: number }>
@@ -212,11 +213,35 @@ export const ArtifactViewerPanel: React.FC<ArtifactViewerPanelProps> = ({
   const htmlWithSelectionBridge = useMemo(() => {
     if (!data?.content) return ''
     const bridgeScript = `<script>document.addEventListener('mouseup',()=>{try{const t=window.getSelection().toString().trim();if(t.length>=2)parent.postMessage({type:'sam-artifact-selection',text:t},'*');}catch{}});</script>`
-    if (data.content.includes('</body>')) {
-      return data.content.replace('</body>', `${bridgeScript}</body>`)
+    if (/<\/body\s*>/i.test(data.content)) {
+      return data.content.replace(/<\/body\s*>/i, `${bridgeScript}</body>`)
     }
     return `${data.content}${bridgeScript}`
   }, [data?.content])
+
+  const handleHtmlIframeLoad = useCallback(
+    (e: React.SyntheticEvent<HTMLIFrameElement>) => {
+      if (!data) return
+      try {
+        const doc = e.currentTarget.contentDocument
+        if (!doc) return
+        doc.addEventListener('mouseup', () => {
+          try {
+            const sel = doc.getSelection()?.toString().trim() || ''
+            if (sel.length >= 2) {
+              setSelectionQuote({
+                filePath: data.path,
+                fileName: data.name,
+                contextLabel: `Selected in ${data.name}`,
+                excerpt: sel.slice(0, 1200),
+              })
+            }
+          } catch {}
+        })
+      } catch {}
+    },
+    [data]
+  )
 
   const handleCopyContent = async () => {
     const txt = data?.content || data?.path || artifactPath
@@ -679,13 +704,24 @@ export const ArtifactViewerPanel: React.FC<ArtifactViewerPanelProps> = ({
 
             {/* HTML Live Preview + Source */}
             {data.kind === 'html' && subView === 'preview' && (
-              <iframe
-                sandbox="allow-scripts"
-                srcDoc={htmlWithSelectionBridge}
-                title={data.name}
-                style={{ pointerEvents: isDraggingResize ? 'none' : 'auto' }}
-                className="w-full h-full min-h-[540px] rounded-xl border border-slate-700/50 bg-white"
-              />
+              data.preview_url ? (
+                <iframe
+                  sandbox="allow-scripts allow-same-origin"
+                  src={data.preview_url}
+                  onLoad={handleHtmlIframeLoad}
+                  title={data.name}
+                  style={{ pointerEvents: isDraggingResize ? 'none' : 'auto' }}
+                  className="w-full h-full min-h-[540px] rounded-xl border border-slate-700/50 bg-white"
+                />
+              ) : (
+                <iframe
+                  sandbox="allow-scripts"
+                  srcDoc={htmlWithSelectionBridge}
+                  title={data.name}
+                  style={{ pointerEvents: isDraggingResize ? 'none' : 'auto' }}
+                  className="w-full h-full min-h-[540px] rounded-xl border border-slate-700/50 bg-white"
+                />
+              )
             )}
 
             {/* Markdown Rendered Preview */}

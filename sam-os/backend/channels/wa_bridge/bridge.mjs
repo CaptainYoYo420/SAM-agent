@@ -16,8 +16,8 @@ const {
 
 const authDir = process.argv[2] || path.join(process.cwd(), 'auth_state')
 const mediaRoot = process.argv[3] || path.join(process.cwd(), 'media')
-const allowGroups = process.argv[4] === '1'
-const allowSelfChat = process.argv[5] === '1'
+let allowGroups = process.argv[4] === '1'
+let allowSelfChat = process.argv[5] === '1'
 
 fs.mkdirSync(authDir, { recursive: true })
 fs.mkdirSync(mediaRoot, { recursive: true })
@@ -227,6 +227,25 @@ async function connectSocket() {
         let text = extractText(msg.message).trim()
         const mediaPaths = []
 
+        const contextInfos = [
+          msg.message?.extendedTextMessage?.contextInfo,
+          msg.message?.imageMessage?.contextInfo,
+          msg.message?.videoMessage?.contextInfo,
+          msg.message?.documentMessage?.contextInfo,
+        ]
+        const mentionedSet = new Set()
+        for (const ci of contextInfos) {
+          for (const jid of ci?.mentionedJid || []) {
+            if (jid) mentionedSet.add(String(jid))
+          }
+        }
+        const mentionedJids = Array.from(mentionedSet)
+        const isMentionedMe = mentionedJids.some((jid) => {
+          const d = _digitsOnly(jid)
+          if (!d) return false
+          return Boolean((myPhoneDigits && d === myPhoneDigits) || (myLidDigits && d === myLidDigits))
+        })
+
         const mediaNode =
           msg.message?.imageMessage ||
           msg.message?.audioMessage ||
@@ -268,6 +287,9 @@ async function connectSocket() {
           media_paths: mediaPaths,
           is_group: isGroup,
           is_from_self: fromMe,
+          group_id: isGroup ? remoteJid : '',
+          mentioned_jids: mentionedJids,
+          is_mentioned_me: isMentionedMe,
         })
       } catch (err) {
         emit({ type: 'error', error: String(err?.message || err) })
@@ -310,6 +332,35 @@ rl.on('line', async (line) => {
       // ignore
     }
     emit({ type: 'status', status: 'logged_out' })
+    return
+  }
+
+  if (cmd.cmd === 'set_options') {
+    if (typeof cmd.allow_groups === 'boolean') allowGroups = cmd.allow_groups
+    if (typeof cmd.allow_self_chat === 'boolean') allowSelfChat = cmd.allow_self_chat
+    return
+  }
+
+  if (cmd.cmd === 'list_groups') {
+    const reqId = cmd.req_id || ''
+    if (!activeSock) {
+      emit({ type: 'groups_list', req_id: reqId, ok: false, error: 'WhatsApp socket not connected', groups: [] })
+      return
+    }
+    try {
+      const participating = await activeSock.groupFetchAllParticipating()
+      const groups = Object.values(participating || {})
+        .map((g) => ({
+          id: String(g?.id || ''),
+          subject: String(g?.subject || g?.id || ''),
+          size: Array.isArray(g?.participants) ? g.participants.length : 0,
+        }))
+        .filter((g) => g.id.endsWith('@g.us'))
+        .sort((a, b) => a.subject.localeCompare(b.subject))
+      emit({ type: 'groups_list', req_id: reqId, ok: true, groups })
+    } catch (err) {
+      emit({ type: 'groups_list', req_id: reqId, ok: false, error: String(err?.message || err), groups: [] })
+    }
     return
   }
 

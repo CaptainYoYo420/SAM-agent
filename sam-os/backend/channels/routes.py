@@ -33,8 +33,13 @@ class TriggerUpsertRequest(BaseModel):
     unauthorized_reply_text: str = "This assistant is restricted to its authorized owner."
     allowlist_only: Optional[bool] = None
     allowed_senders: List[str] = Field(default_factory=list)
+    allowed_groups: List[str] = Field(default_factory=list)
     blocked_senders: List[str] = Field(default_factory=list)
     allow_groups: bool = False
+    require_mention_in_groups: bool = True
+    mention_keywords: List[str] = Field(default_factory=lambda: ["@Sam"])
+    mention_case_sensitive: bool = True
+    sender_routes: List[Dict[str, Any]] = Field(default_factory=list)
     debounce_ms: int = 1200
     rate_limit_per_min: int = 20
     max_concurrent_users: int = 8
@@ -53,6 +58,9 @@ class SimulateInboundRequest(BaseModel):
     text: str
     media_paths: List[str] = Field(default_factory=list)
     message_id: Optional[str] = None
+    chat_id: str = ""
+    is_group: bool = False
+    is_mentioned_me: bool = False
 
 
 def _serialize_binding(binding: TriggerBinding) -> Dict[str, Any]:
@@ -212,6 +220,22 @@ async def api_get_trigger_qr(trigger_id: str):
     return {"status": "ok", "runtime": adp.status_info() if adp else {"state": "stopped"}}
 
 
+@router.get("/api/triggers/{trigger_id}/whatsapp-groups")
+async def api_list_whatsapp_groups(trigger_id: str):
+    disp = get_channel_dispatcher()
+    store = get_trigger_store()
+    b = store.get_binding(trigger_id)
+    if not b:
+        raise HTTPException(status_code=404, detail="Trigger not found.")
+    if b.channel != "whatsapp_qr":
+        return {"status": "ok", "ok": False, "error": "Group loading is supported for WhatsApp QR channels.", "groups": []}
+    adp = disp.get_adapter(trigger_id) or await disp.sync_trigger(trigger_id)
+    if not adp or not hasattr(adp, "list_groups"):
+        return {"status": "ok", "ok": False, "error": "WhatsApp QR adapter is not running.", "groups": []}
+    res = await adp.list_groups()
+    return {"status": "ok", **res}
+
+
 @router.post("/api/triggers/{trigger_id}/logout")
 async def api_logout_trigger(trigger_id: str):
     disp = get_channel_dispatcher()
@@ -299,16 +323,20 @@ async def api_simulate_trigger_inbound(trigger_id: str, req: SimulateInboundRequ
         raise HTTPException(status_code=404, detail="Trigger not found.")
 
     norm_s = normalize_sender_id(b.channel, req.sender_id)
+    is_grp = bool(req.is_group or str(req.chat_id or "").lower().endswith("@g.us"))
+    effective_chat_id = req.chat_id or (norm_s or req.sender_id)
     inbound = UnifiedInboundMessage(
         trigger_id=b.id,
         channel=b.channel,
         message_id=req.message_id or f"sim_{uuid.uuid4().hex[:10]}",
         sender_id=req.sender_id,
         sender_name=req.sender_name or norm_s or req.sender_id,
-        chat_id=norm_s or req.sender_id,
-        reply_to_id=req.sender_id,
+        chat_id=effective_chat_id,
+        reply_to_id=effective_chat_id if is_grp else req.sender_id,
         text=req.text,
         media_paths=req.media_paths,
+        is_group=is_grp,
+        is_mentioned_me=bool(req.is_mentioned_me),
         timestamp=time.time(),
     )
     res = await disp.process_immediate(inbound)

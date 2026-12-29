@@ -96,6 +96,7 @@ class WhatsAppQRAdapter(BaseChannelAdapter):
         self._reader_task: Optional[asyncio.Task] = None
         self._stderr_task: Optional[asyncio.Task] = None
         self._pending_sends: Dict[str, asyncio.Future] = {}
+        self._pending_groups: Dict[str, asyncio.Future] = {}
         self.qr_data_url: str = ""
         self.qr_raw: str = ""
         self.phone: str = ""
@@ -166,12 +167,46 @@ class WhatsAppQRAdapter(BaseChannelAdapter):
             self._state = "error"
             self._last_error = str(exc)
 
+    def update_config(self, binding, secrets) -> None:
+        super().update_config(binding, secrets)
+        if self._proc and self._proc.returncode is None:
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(self._write_cmd({
+                    "cmd": "set_options",
+                    "allow_groups": bool(self.binding.allow_groups),
+                    "allow_self_chat": bool(self.binding.allow_self_chat),
+                }))
+            except Exception:
+                pass
+
+    async def list_groups(self) -> Dict[str, Any]:
+        if not self._proc or self._proc.returncode is not None:
+            return {"ok": False, "error": f"WhatsApp QR bridge is {self._state}.", "groups": []}
+        req_id = uuid.uuid4().hex[:12]
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future = loop.create_future()
+        self._pending_groups[req_id] = fut
+        try:
+            await self._write_cmd({"cmd": "list_groups", "req_id": req_id})
+            return await asyncio.wait_for(fut, timeout=15.0)
+        except asyncio.TimeoutError:
+            self._pending_groups.pop(req_id, None)
+            return {"ok": False, "error": "Timed out loading joined WhatsApp groups.", "groups": []}
+        except Exception as exc:
+            self._pending_groups.pop(req_id, None)
+            return {"ok": False, "error": str(exc), "groups": []}
+
     async def stop(self) -> None:
         self._running = False
         for fut in list(self._pending_sends.values()):
             if not fut.done():
                 fut.set_result({"ok": False, "error": "Adapter stopped"})
         self._pending_sends.clear()
+        for fut in list(self._pending_groups.values()):
+            if not fut.done():
+                fut.set_result({"ok": False, "error": "Adapter stopped", "groups": []})
+        self._pending_groups.clear()
 
         if self._proc and self._proc.returncode is None:
             try:
@@ -295,6 +330,11 @@ class WhatsAppQRAdapter(BaseChannelAdapter):
             fut = self._pending_sends.pop(req_id, None)
             if fut and not fut.done():
                 fut.set_result(evt)
+        elif etype == "groups_list":
+            req_id = str(evt.get("req_id") or "")
+            fut = self._pending_groups.pop(req_id, None)
+            if fut and not fut.done():
+                fut.set_result(evt)
         elif etype == "inbound":
             inbound = UnifiedInboundMessage(
                 trigger_id=self.binding.id,
@@ -308,6 +348,8 @@ class WhatsAppQRAdapter(BaseChannelAdapter):
                 media_paths=[str(p) for p in (evt.get("media_paths") or []) if p],
                 is_group=bool(evt.get("is_group", False)),
                 is_from_self=bool(evt.get("is_from_self", False)),
+                mentioned_jids=[str(j) for j in (evt.get("mentioned_jids") or []) if j],
+                is_mentioned_me=bool(evt.get("is_mentioned_me", False)),
                 raw_payload=evt,
                 timestamp=time.time(),
             )

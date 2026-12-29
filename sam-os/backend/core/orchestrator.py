@@ -380,6 +380,10 @@ class Orchestrator:
         if mention_hints:
             prompt_user_text = f"{prompt_user_text}\n\n{mention_hints}"
 
+        group_hints = self._resolve_tool_group_mentions(user_text, active_toolsets)
+        if group_hints:
+            prompt_user_text = f"{prompt_user_text}\n\n{group_hints}"
+
         comp = mgr.build_prompt_components(
             prompt_user_text, active_toolsets=active_toolsets, native_tools=use_native_tools
         )
@@ -1164,6 +1168,92 @@ class Orchestrator:
                 "(pass any referenced file paths in input_files_json)]:\n"
                 + "\n".join(lines)
             )
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _resolve_tool_group_mentions(user_text: str, active_toolsets: set[str]) -> str:
+        """Resolve tagged @tool_group / @node_group mentions to import all tools/nodes in that group at once."""
+        if not user_text or "@" not in user_text:
+            return ""
+        try:
+            from core.tool_registry import TOOL_DEFINITIONS
+
+            raw_tokens = re.findall(r"(?:^|[\s(\[\"',])@([a-zA-Z0-9_-]{2,64})", user_text)
+            if not raw_tokens:
+                return ""
+
+            def _slug(s: str) -> str:
+                return re.sub(r"[^a-z0-9_-]", "", re.sub(r"\s+", "_", str(s or "").strip().lower()))
+
+            builtin_by_slug: dict[str, tuple[str, list[str]]] = {}
+            for td in TOOL_DEFINITIONS:
+                grp = str(td.get("group") or "core").strip()
+                nm = str(td.get("name") or "").strip()
+                if grp and nm:
+                    sk = _slug(grp)
+                    if sk not in builtin_by_slug:
+                        builtin_by_slug[sk] = (grp, [])
+                    builtin_by_slug[sk][1].append(nm)
+
+            nodes_by_slug: dict[str, tuple[str, list[dict]]] = {}
+            try:
+                from automations.addon_registry import get_addon_registry
+                for n in get_addon_registry().list_nodes():
+                    m = n.get("manifest") or {}
+                    grp = str(m.get("category") or m.get("group") or "custom").strip()
+                    if grp:
+                        sk = _slug(grp)
+                        if sk not in nodes_by_slug:
+                            nodes_by_slug[sk] = (grp, [])
+                        nodes_by_slug[sk][1].append(n)
+            except Exception:
+                pass
+
+            seen_slugs: set[str] = set()
+            sections: list[str] = []
+
+            for raw_tok in raw_tokens:
+                sk = _slug(raw_tok)
+                if not sk or sk == "sam" or sk in seen_slugs:
+                    continue
+                matched_any = False
+
+                if sk in builtin_by_slug:
+                    grp_name, tool_names = builtin_by_slug[sk]
+                    active_toolsets.add(grp_name)
+                    sections.append(
+                        f"[TOOL GROUP IMPORTED: @{raw_tok} ({grp_name} — {len(tool_names)} built-in tools enabled natively)]: "
+                        + ", ".join(tool_names)
+                    )
+                    matched_any = True
+
+                if sk in nodes_by_slug:
+                    grp_name, node_entries = nodes_by_slug[sk]
+                    active_toolsets.add("automations")
+                    node_lines: list[str] = []
+                    for n in node_entries:
+                        m = n.get("manifest") or {}
+                        nkind = str(n.get("kind") or m.get("kind") or "").strip()
+                        desc = str(m.get("description") or "")[:120].replace("\n", " ").strip()
+                        fields = m.get("fields") or []
+                        field_names: list[str] = []
+                        for f in fields[:10]:
+                            if isinstance(f, dict) and f.get("name"):
+                                req_mark = "*" if f.get("required") else ""
+                                field_names.append(f"{f['name']}{req_mark}")
+                        inputs_txt = ", ".join(field_names) if field_names else "none"
+                        node_lines.append(f"- {nkind} | inputs=({inputs_txt}) | {desc}")
+                    sections.append(
+                        f"[NODE GROUP IMPORTED: @{raw_tok} ({grp_name} — {len(node_entries)} nodes, call via run_node_tool [kind, json_config])]:\n"
+                        + "\n".join(node_lines)
+                    )
+                    matched_any = True
+
+                if matched_any:
+                    seen_slugs.add(sk)
+
+            return "\n\n".join(sections)
         except Exception:
             return ""
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import time
 import uuid
 from collections import defaultdict, deque
@@ -16,7 +17,7 @@ from channels.adapters.webhook import GenericWebhookAdapter
 from channels.adapters.whatsapp_cloud import WhatsAppCloudAdapter
 from channels.adapters.whatsapp_qr import WhatsAppQRAdapter
 from channels.chat_history import get_channel_chat_store, make_thread_id
-from channels.models import TriggerBinding, UnifiedInboundMessage, normalize_sender_id, sender_ids_match
+from channels.models import SenderRouteRule, TriggerBinding, UnifiedInboundMessage, normalize_sender_id, sender_ids_match
 from channels.store import get_trigger_store
 
 logger = logging.getLogger("channels.dispatcher")
@@ -214,6 +215,68 @@ class ChannelDispatcher:
                     return True
         return False
 
+    @staticmethod
+    def _find_sender_route(
+        binding: TriggerBinding,
+        msg: UnifiedInboundMessage,
+        sender_cands: List[str],
+    ) -> Optional[SenderRouteRule]:
+        routes = list(getattr(binding, "sender_routes", None) or [])
+        if not routes:
+            return None
+        if msg.is_group:
+            gid = str(msg.chat_id or "").strip()
+            if not gid:
+                return None
+            for rule in routes:
+                if rule.target_type == "group" or rule.target_id.lower().endswith("@g.us"):
+                    if sender_ids_match(binding.channel, gid, rule.target_id):
+                        return rule
+            return None
+        for rule in routes:
+            if rule.target_type == "group" or rule.target_id.lower().endswith("@g.us"):
+                continue
+            for cand in sender_cands:
+                if sender_ids_match(binding.channel, cand, rule.target_id):
+                    return rule
+        return None
+
+    @staticmethod
+    def _is_group_mentioned(
+        binding: TriggerBinding,
+        msg: UnifiedInboundMessage,
+        text: str,
+        route: Optional[SenderRouteRule],
+    ) -> bool:
+        if not msg.is_group:
+            return True
+        req_mention = (
+            route.require_mention
+            if (route is not None and route.require_mention is not None)
+            else bool(getattr(binding, "require_mention_in_groups", True))
+        )
+        if not req_mention:
+            return True
+        if bool(getattr(msg, "is_mentioned_me", False)) or bool((msg.raw_payload or {}).get("is_mentioned_me")):
+            return True
+        keywords = list(getattr(binding, "mention_keywords", None) or ["@Sam"])
+        case_sensitive = bool(getattr(binding, "mention_case_sensitive", True))
+        flags = 0 if case_sensitive else re.IGNORECASE
+        for kw in keywords:
+            k = str(kw or "").strip()
+            if not k:
+                continue
+            pattern = rf"(?:^|[\s(\[\"',]){re.escape(k)}(?=$|[\s,.;:!?\)\"'\n])"
+            if re.search(pattern, text or "", flags=flags):
+                return True
+        return False
+
+    @staticmethod
+    def _scope_id_for_msg(binding: TriggerBinding, msg: UnifiedInboundMessage, sender_norm: str) -> str:
+        if msg.is_group and str(msg.chat_id or "").strip():
+            return str(msg.chat_id).strip().lower()
+        return sender_norm
+
     async def enqueue_inbound(self, msg: UnifiedInboundMessage, *, bypass_debounce: bool = False) -> None:
         """Accept an inbound message, apply dedupe/debounce, and schedule async worker execution."""
         binding = self._store.get_binding(msg.trigger_id)
@@ -226,16 +289,17 @@ class ChannelDispatcher:
 
         raw_resolved = str((msg.raw_payload or {}).get("resolved_phone") or "").strip()
         sender_norm = normalize_sender_id(binding.channel, raw_resolved or msg.sender_id)
-        if not sender_norm:
+        if not sender_norm and not msg.is_group:
             return
-        sender_scope_key = f"{binding.id}:{binding.channel}:{sender_norm}"
+        scope_id = self._scope_id_for_msg(binding, msg, sender_norm)
+        sender_scope_key = f"{binding.id}:{binding.channel}:{scope_id}"
         sender_cands = self._sender_candidates(msg)
 
         if self._matches_any(binding.channel, sender_cands, binding.blocked_senders):
             self._record_traffic({
                 "trigger_id": binding.id,
                 "channel": binding.channel,
-                "sender_id": sender_norm,
+                "sender_id": scope_id,
                 "sender_name": msg.sender_name,
                 "direction": "blocked",
                 "text": msg.text[:300],
@@ -243,11 +307,25 @@ class ChannelDispatcher:
             })
             return
 
+        if msg.is_group:
+            matched_route = self._find_sender_route(binding, msg, sender_cands)
+            if not self._is_group_mentioned(binding, msg, msg.text, matched_route):
+                self._record_traffic({
+                    "trigger_id": binding.id,
+                    "channel": binding.channel,
+                    "sender_id": scope_id,
+                    "sender_name": msg.sender_name,
+                    "direction": "ignored_no_mention",
+                    "text": msg.text[:250],
+                    "target": "group_mention_required",
+                })
+                return
+
         if self._is_rate_limited(sender_scope_key, binding.rate_limit_per_min):
             self._record_traffic({
                 "trigger_id": binding.id,
                 "channel": binding.channel,
-                "sender_id": sender_norm,
+                "sender_id": scope_id,
                 "direction": "rate_limited",
                 "text": msg.text[:200],
             })
@@ -257,7 +335,7 @@ class ChannelDispatcher:
             return
 
         if bypass_debounce or binding.debounce_ms <= 0:
-            asyncio.create_task(self._process_batch(binding.id, sender_norm, [msg]))
+            asyncio.create_task(self._process_batch(binding.id, scope_id, [msg]))
             return
 
         batch_key = sender_scope_key
@@ -274,7 +352,7 @@ class ChannelDispatcher:
                 items = self._pending_batches.pop(batch_key, [])
                 self._pending_timers.pop(batch_key, None)
                 if items:
-                    await self._process_batch(binding.id, sender_norm, items)
+                    await self._process_batch(binding.id, scope_id, items)
             except asyncio.CancelledError:
                 pass
 
@@ -287,7 +365,8 @@ class ChannelDispatcher:
             return {"status": "failed", "error": "Trigger binding not found."}
         raw_resolved = str((msg.raw_payload or {}).get("resolved_phone") or "").strip()
         sender_norm = normalize_sender_id(binding.channel, raw_resolved or msg.sender_id)
-        return await self._process_batch(binding.id, sender_norm, [msg], skip_adapter_reply_if_missing=True)
+        scope_id = self._scope_id_for_msg(binding, msg, sender_norm)
+        return await self._process_batch(binding.id, scope_id, [msg], skip_adapter_reply_if_missing=True)
 
     async def _process_batch(
         self,
@@ -315,13 +394,54 @@ class ChannelDispatcher:
         sem = self._trigger_semaphores.setdefault(binding.id, asyncio.Semaphore(binding.max_concurrent_users))
         sender_cands = self._sender_candidates(last)
 
-        is_owner = bool(binding.owner_sender_id and self._matches_any(binding.channel, sender_cands, [binding.owner_sender_id]))
+        is_owner = bool(
+            (not last.is_group)
+            and binding.owner_sender_id
+            and self._matches_any(binding.channel, sender_cands, [binding.owner_sender_id])
+        )
+        matched_route = self._find_sender_route(binding, last, sender_cands)
 
-        # Strict Allowlist enforcement:
-        # Active whenever `allowlist_only` is True (fail-closed even when list is empty).
-        # `is_owner` always retains owner access.
-        if binding.allowlist_only and not is_owner:
-            if not self._matches_any(binding.channel, sender_cands, binding.allowed_senders):
+        # Group gate + mention gate (always enforced for allowed groups too when require_mention is enabled)
+        if last.is_group:
+            if not binding.allow_groups:
+                return {"status": "ignored", "reason": "groups_disabled"}
+            allowed_group_ids = list(getattr(binding, "allowed_groups", None) or []) + [
+                r.target_id
+                for r in (getattr(binding, "sender_routes", None) or [])
+                if r.target_type == "group" or r.target_id.lower().endswith("@g.us")
+            ] + [x for x in (binding.allowed_senders or []) if str(x).lower().endswith("@g.us")]
+            if binding.allowlist_only and not self._matches_any(binding.channel, [last.chat_id], allowed_group_ids):
+                self._record_traffic({
+                    "trigger_id": binding.id,
+                    "channel": binding.channel,
+                    "sender_id": sender_norm,
+                    "raw_sender_id": last.sender_id,
+                    "sender_name": last.sender_name,
+                    "direction": "ignored_unlisted",
+                    "text": combined_text[:250],
+                    "target": "group_allowlist_blocked",
+                })
+                return {"status": "ignored", "reason": "group_not_in_allowed_list"}
+            if not self._is_group_mentioned(binding, last, combined_text, matched_route):
+                self._record_traffic({
+                    "trigger_id": binding.id,
+                    "channel": binding.channel,
+                    "sender_id": sender_norm,
+                    "raw_sender_id": last.sender_id,
+                    "sender_name": last.sender_name,
+                    "direction": "ignored_no_mention",
+                    "text": combined_text[:250],
+                    "target": "group_mention_required",
+                })
+                return {"status": "ignored", "reason": "group_mention_required"}
+        elif binding.allowlist_only and not is_owner:
+            # Strict Allowlist enforcement for direct messages (contact routes count as allowlisted entries)
+            allowed_contacts = list(binding.allowed_senders or []) + [
+                r.target_id
+                for r in (getattr(binding, "sender_routes", None) or [])
+                if r.target_type == "contact" and not r.target_id.lower().endswith("@g.us")
+            ]
+            if not self._matches_any(binding.channel, sender_cands, allowed_contacts):
                 self._record_traffic({
                     "trigger_id": binding.id,
                     "channel": binding.channel,
@@ -334,9 +454,36 @@ class ChannelDispatcher:
                 })
                 return {"status": "ignored", "reason": "sender_not_in_allowed_list"}
 
-        # Determine exact target: main_sam vs subagent vs chatbot vs samscript vs unauthorized action
+        # Determine exact target with EXCLUSIVE per-number / per-group subagent routing:
+        # Once a contact/group has an explicit route subagent assigned, NO other subagent may reply on that chat.
         route_target = binding.routing_mode
-        if binding.routing_mode == "main_sam_owner_only":
+        effective_subagent_handle = binding.subagent_handle
+        exclusive_route_active = False
+
+        if matched_route is not None and matched_route.subagent_handle.strip():
+            override_handle = matched_route.subagent_handle.strip()
+            exclusive_route_active = True
+            if override_handle == "__main_sam__":
+                if not is_owner:
+                    self._record_traffic({
+                        "trigger_id": binding.id,
+                        "channel": binding.channel,
+                        "sender_id": sender_norm,
+                        "sender_name": last.sender_name,
+                        "direction": "ignored_owner_only_route",
+                        "text": combined_text[:250],
+                        "target": "__main_sam__",
+                    })
+                    return {"status": "ignored", "reason": "main_sam_route_owner_only"}
+                route_target = "run_main_sam"
+                effective_subagent_handle = ""
+            elif override_handle == "__chatbot__":
+                route_target = "run_chatbot"
+                effective_subagent_handle = ""
+            else:
+                route_target = "run_subagent"
+                effective_subagent_handle = override_handle
+        elif binding.routing_mode == "main_sam_owner_only":
             if is_owner:
                 route_target = "run_main_sam"
             else:
@@ -373,6 +520,16 @@ class ChannelDispatcher:
                 route_target = "run_subagent" if binding.subagent_handle.strip() else "run_chatbot"
 
         elif binding.routing_mode == "subagent_multiuser":
+            if not binding.subagent_handle.strip():
+                self._record_traffic({
+                    "trigger_id": binding.id,
+                    "channel": binding.channel,
+                    "sender_id": sender_norm,
+                    "sender_name": last.sender_name,
+                    "direction": "ignored_no_subagent",
+                    "text": combined_text[:250],
+                })
+                return {"status": "ignored", "reason": "no_default_subagent_assigned"}
             route_target = "run_subagent"
 
         elif binding.routing_mode == "samscript_workflow":
@@ -385,7 +542,8 @@ class ChannelDispatcher:
             "sender_name": last.sender_name or sender_norm,
             "is_owner": is_owner,
             "direction": "inbound",
-            "target": route_target,
+            "target": f"{route_target}:{effective_subagent_handle}" if effective_subagent_handle else route_target,
+            "exclusive_route": exclusive_route_active,
             "text": combined_text[:400],
             "media_count": len(combined_media),
         })
@@ -398,19 +556,24 @@ class ChannelDispatcher:
         )
         chat_store = get_channel_chat_store()
         thread_id = make_thread_id(binding.id, binding.channel, sender_norm)
+        display_sender_name = (
+            (matched_route.label if (last.is_group and matched_route and matched_route.label) else "")
+            or (last.chat_id if last.is_group else (last.sender_name or sender_norm))
+        )
+        user_msg_text = f"[{last.sender_name or last.sender_id}]: {combined_text}" if last.is_group else combined_text
         chat_store.record_message(
             trigger_id=binding.id,
             trigger_name=binding.name,
             channel=binding.channel,
             sender_id=sender_norm,
-            raw_sender_id=last.sender_id,
+            raw_sender_id=last.chat_id if last.is_group else last.sender_id,
             reply_to_id=last.reply_to_id or last.chat_id or last.sender_id,
-            sender_name=last.sender_name or sender_norm,
+            sender_name=display_sender_name,
             is_owner=is_owner,
             role_mode=role_mode,
-            subagent_handle=binding.subagent_handle,
+            subagent_handle=effective_subagent_handle,
             role="user",
-            text=combined_text,
+            text=user_msg_text,
             attachments=combined_media,
             message_id=last.message_id,
         )
@@ -433,6 +596,7 @@ class ChannelDispatcher:
                             thread_id,
                             combined_text,
                             combined_media,
+                            subagent_handle=effective_subagent_handle,
                         )
                         reply_text = str(sub_res.get("summary") or "")
                         attachments = list(sub_res.get("output_files") or [])
@@ -466,12 +630,12 @@ class ChannelDispatcher:
                                 trigger_name=binding.name,
                                 channel=binding.channel,
                                 sender_id=sender_norm,
-                                raw_sender_id=last.sender_id,
+                                raw_sender_id=last.chat_id if last.is_group else last.sender_id,
                                 reply_to_id=last.reply_to_id or last.chat_id or last.sender_id,
-                                sender_name=last.sender_name or sender_norm,
+                                sender_name=display_sender_name,
                                 is_owner=is_owner,
                                 role_mode=role_mode,
-                                subagent_handle=binding.subagent_handle,
+                                subagent_handle=effective_subagent_handle,
                                 role="assistant",
                                 text=reply_text,
                                 attachments=attachments,
@@ -487,7 +651,7 @@ class ChannelDispatcher:
                                 "target": route_target,
                                 "text": reply_text[:500],
                             })
-                            return {"status": "ok", "target": route_target, "thread_id": thread_id, "reply": reply_text, "result": extra_res}
+                            return {"status": "ok", "target": route_target, "subagent_handle": effective_subagent_handle, "thread_id": thread_id, "reply": reply_text, "result": extra_res}
                 except Exception as exc:
                     logger.exception("Channel dispatch execution failed for %s: %s", binding.id, exc)
                     reply_text = f"Sorry, I ran into an internal error while processing your message: {exc}"
@@ -509,12 +673,12 @@ class ChannelDispatcher:
                         trigger_name=binding.name,
                         channel=binding.channel,
                         sender_id=sender_norm,
-                        raw_sender_id=last.sender_id,
+                        raw_sender_id=last.chat_id if last.is_group else last.sender_id,
                         reply_to_id=last.reply_to_id or last.chat_id or last.sender_id,
-                        sender_name=last.sender_name or sender_norm,
+                        sender_name=display_sender_name,
                         is_owner=is_owner,
                         role_mode=role_mode,
-                        subagent_handle=binding.subagent_handle,
+                        subagent_handle=effective_subagent_handle,
                         role="assistant",
                         text=reply_text,
                         attachments=attachments,
@@ -534,7 +698,8 @@ class ChannelDispatcher:
                     "sender_id": sender_norm,
                     "is_owner": is_owner,
                     "direction": "outbound",
-                    "target": route_target,
+                    "target": f"{route_target}:{effective_subagent_handle}" if effective_subagent_handle else route_target,
+                    "exclusive_route": exclusive_route_active,
                     "text": reply_text[:500],
                     "attachments": attachments,
                     "delivery_ok": delivery.get("ok", True),
@@ -547,7 +712,7 @@ class ChannelDispatcher:
                     record_system_log(
                         category="chat",
                         source=f"channel:{binding.channel}",
-                        title=f"{last.sender_name or sender_norm} -> {route_target} ({binding.name})",
+                        title=f"{display_sender_name} -> {route_target} ({binding.name})",
                         level="success" if deliv_ok else "warning",
                         status="delivered" if deliv_ok else "delivery_issue",
                         duration_ms=round((time.time() - t_start) * 1000.0, 2),
@@ -557,9 +722,11 @@ class ChannelDispatcher:
                             "trigger_name": binding.name,
                             "channel": binding.channel,
                             "sender_id": sender_norm,
-                            "sender_name": last.sender_name or sender_norm,
+                            "sender_name": display_sender_name,
                             "is_owner": is_owner,
                             "target": route_target,
+                            "subagent_handle": effective_subagent_handle,
+                            "exclusive_route": exclusive_route_active,
                             "inbound_text": combined_text[:1000],
                             "reply_text": reply_text[:1200],
                             "attachments": attachments,
@@ -572,6 +739,8 @@ class ChannelDispatcher:
                 return {
                     "status": "ok",
                     "target": route_target,
+                    "subagent_handle": effective_subagent_handle,
+                    "exclusive_route": exclusive_route_active,
                     "thread_id": thread_id,
                     "is_owner": is_owner,
                     "sender_id": sender_norm,
@@ -684,25 +853,36 @@ class ChannelDispatcher:
         thread_id: str,
         text: str,
         media_paths: List[str],
+        *,
+        subagent_handle: Optional[str] = None,
     ) -> Dict[str, Any]:
         from subagents.runtime import get_subagent_runtime
 
         rt = get_subagent_runtime()
+        effective_handle = str(subagent_handle if subagent_handle is not None else binding.subagent_handle).strip()
+        if not effective_handle:
+            return {"status": "failed", "summary": "No subagent handle assigned for this chat."}
         sender_key = f"{binding.id}:{binding.channel}:{sender_norm}"
         caller_label = msg.sender_name or sender_norm
         prior_ctx = get_channel_chat_store().get_recent_prompt_context(thread_id, limit=12, exclude_last=1)
+        group_note = (
+            f"Group chat: `{msg.chat_id}` (message sent by {caller_label}, id=`{msg.sender_id}`). "
+            "You were explicitly mentioned — reply directly to the group concisely.\n"
+            if msg.is_group
+            else f"Caller: {caller_label} (id=`{sender_norm}`).\n"
+        )
         res = await rt.run(
-            handle=binding.subagent_handle,
+            handle=effective_handle,
             task=text,
             input_files=media_paths,
             extra_context=(
                 f"Inbound message via `{binding.channel}` channel '{binding.name}'.\n"
-                f"Caller: {caller_label} (id=`{sender_norm}`).\n"
-                f"Recent conversation transcript with {caller_label}:\n{prior_ctx}\n\n"
+                f"{group_note}"
+                f"Recent conversation transcript:\n{prior_ctx}\n\n"
                 "Reply naturally, accurately, and concisely."
             ),
             sender_key=sender_key,
-            sender_label=caller_label,
+            sender_label=caller_label if not msg.is_group else f"group:{msg.chat_id}",
             channel=binding.channel,
         )
         return res

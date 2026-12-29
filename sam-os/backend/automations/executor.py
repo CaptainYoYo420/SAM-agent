@@ -866,13 +866,45 @@ async def test_live_node_addon(
         if not isinstance(res, dict):
             res = {"status": "success", "remarks": str(res or ""), "next_handle": "out"}
 
+        explicit_status = str(res.get("status") or "").strip().lower()
+        explicit_failed = (res.get("success") is False) or (res.get("ok") is False)
+        if explicit_status:
+            norm_status = explicit_status
+        elif explicit_failed:
+            norm_status = "failed"
+        else:
+            norm_status = "success"
+
+        err_txt = str(res.get("error") or "")
+        if norm_status == "failed" and not err_txt:
+            err_txt = str(res.get("message") or res.get("remarks") or "Node returned success=false")
+
+        remarks_txt = str(res.get("remarks") or "")
+        if not remarks_txt:
+            if norm_status == "failed":
+                remarks_txt = err_txt
+            else:
+                # Synthesize a concise preview from raw custom node fields when remarks is omitted
+                preview_dict = {
+                    k: v
+                    for k, v in res.items()
+                    if k not in ("status", "next_handle", "output_files", "logs")
+                }
+                if preview_dict:
+                    try:
+                        remarks_txt = json.dumps(preview_dict, ensure_ascii=False, default=str)
+                    except Exception:
+                        remarks_txt = str(preview_dict)
+                    if len(remarks_txt) > 800:
+                        remarks_txt = remarks_txt[:800] + "... (truncated)"
+
         return {
-            "status": str(res.get("status") or "success"),
+            "status": norm_status,
             "kind": node_obj.kind,
             "duration_sec": dur,
             "next_handle": str(res.get("next_handle") or "out"),
-            "remarks": str(res.get("remarks") or ""),
-            "error": str(res.get("error") or ""),
+            "remarks": remarks_txt,
+            "error": err_txt,
             "outputs": res.get("outputs") or {},
             "output_files": res.get("output_files") or [],
             "variables": dict(str_vars),

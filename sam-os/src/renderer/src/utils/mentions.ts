@@ -14,6 +14,13 @@ export interface MentionSubagent {
   allowed_tools?: string[]
 }
 
+export interface MentionToolGroup {
+  name: string
+  source: 'tool_group' | 'node_group'
+  count: number
+  items_preview?: string[]
+}
+
 export interface SlashAutomationItem {
   item_type: string
   id: string
@@ -25,6 +32,7 @@ export interface SlashAutomationItem {
 
 export type MentionOption =
   | { kind: 'subagent'; subagent: MentionSubagent }
+  | { kind: 'tool_group'; group: MentionToolGroup }
   | { kind: 'file'; file: MentionFile }
 
 const API_BASE = 'http://127.0.0.1:8765'
@@ -116,6 +124,57 @@ export async function fetchMentionSubagents(): Promise<MentionSubagent[]> {
     if (resp.ok) {
       const data = await resp.json()
       if (Array.isArray(data?.subagents)) return data.subagents
+    }
+  } catch {
+    // Ignore transient sidecar errors while typing
+  }
+  return []
+}
+
+/** Normalize a group name into an `@mention`-safe slug (e.g. "Browser Macros" -> "Browser_Macros"). */
+export function normalizeGroupMentionToken(name: string): string {
+  return String(name || '')
+    .trim()
+    .replace(/\s+/g, '_')
+    .replace(/[^a-zA-Z0-9_-]/g, '')
+}
+
+/** Filter tool/node groups matching a partial `@query`. */
+export function filterToolGroupsForMention(
+  groups: MentionToolGroup[],
+  query: string,
+  limit: number = 8
+): MentionToolGroup[] {
+  const q = query.trim().toLowerCase()
+  const ranked = groups
+    .filter((g) => Boolean(g?.name))
+    .map((g) => {
+      const nm = g.name.toLowerCase()
+      const slug = normalizeGroupMentionToken(g.name).toLowerCase()
+      const preview = (g.items_preview || []).join(' ').toLowerCase()
+      if (!q) return { g, score: 1 }
+      if (nm.startsWith(q) || slug.startsWith(q)) return { g, score: 4 }
+      if (nm.includes(q) || slug.includes(q)) return { g, score: 3 }
+      if (preview.includes(q)) return { g, score: 2 }
+      return { g, score: 0 }
+    })
+    .filter((x) => x.score > 0)
+    .sort((a, b) => b.score - a.score || a.g.name.localeCompare(b.g.name))
+  return ranked.slice(0, limit).map((x) => x.g)
+}
+
+/** Fetch available built-in tool groups and custom node groups for `@group` mentions. */
+export async function fetchMentionToolGroups(): Promise<MentionToolGroup[]> {
+  try {
+    if (window.samAPI?.callLabApi) {
+      const res = await window.samAPI.callLabApi('/lab/favorites/catalog', 'GET')
+      const list = res?.data?.groups
+      if (Array.isArray(list)) return list
+    }
+    const resp = await fetch(`${API_BASE}/lab/favorites/catalog`)
+    if (resp.ok) {
+      const data = await resp.json()
+      if (Array.isArray(data?.groups)) return data.groups
     }
   } catch {
     // Ignore transient sidecar errors while typing

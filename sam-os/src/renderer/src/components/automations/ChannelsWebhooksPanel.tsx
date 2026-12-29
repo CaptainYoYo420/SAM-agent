@@ -25,6 +25,14 @@ import { AUTOMATIONS_API, SamscriptWorkflow, SUBAGENTS_API, TRIGGERS_API } from 
 type ChannelType = 'whatsapp_qr' | 'whatsapp_cloud' | 'telegram' | 'instagram' | 'webhook'
 type RoutingMode = 'subagent_multiuser' | 'hybrid_owner_and_subagent' | 'main_sam_owner_only' | 'samscript_workflow'
 
+interface SenderRouteRule {
+  target_id: string
+  target_type: 'contact' | 'group'
+  label?: string
+  subagent_handle: string
+  require_mention?: boolean | null
+}
+
 interface TriggerBindingItem {
   id: string
   name: string
@@ -40,8 +48,13 @@ interface TriggerBindingItem {
   unauthorized_reply_text: string
   allowlist_only: boolean
   allowed_senders: string[]
+  allowed_groups: string[]
   blocked_senders: string[]
   allow_groups: boolean
+  require_mention_in_groups: boolean
+  mention_keywords: string[]
+  mention_case_sensitive: boolean
+  sender_routes: SenderRouteRule[]
   debounce_ms: number
   rate_limit_per_min: number
   max_concurrent_users: number
@@ -94,7 +107,12 @@ export const ChannelsWebhooksPanel: React.FC<{ onOpenChats?: () => void }> = ({ 
   const [simRunning, setSimRunning] = useState(false)
   const [simResult, setSimResult] = useState<any>(null)
   const [allowInput, setAllowInput] = useState('')
+  const [groupInput, setGroupInput] = useState('')
   const [blockInput, setBlockInput] = useState('')
+  const [joinedGroups, setJoinedGroups] = useState<Array<{ id: string; subject: string; size: number }>>([])
+  const [loadingGroups, setLoadingGroups] = useState(false)
+  const [groupsError, setGroupsError] = useState<string>('')
+  const [keywordsDraft, setKeywordsDraft] = useState('@Sam')
 
   const loadAll = useCallback(async () => {
     try {
@@ -124,8 +142,20 @@ export const ChannelsWebhooksPanel: React.FC<{ onOpenChats?: () => void }> = ({ 
   useEffect(() => {
     const found = triggers.find((t) => t.id === selectedId)
     if (found) {
-      setDraft(found)
+      setDraft({
+        ...found,
+        allowed_groups: found.allowed_groups || [],
+        require_mention_in_groups: found.require_mention_in_groups ?? true,
+        mention_keywords: Array.isArray(found.mention_keywords) && found.mention_keywords.length > 0 ? found.mention_keywords : ['@Sam'],
+        mention_case_sensitive: found.mention_case_sensitive ?? true,
+        sender_routes: found.sender_routes || [],
+      })
+      setKeywordsDraft(
+        (Array.isArray(found.mention_keywords) && found.mention_keywords.length > 0 ? found.mention_keywords : ['@Sam']).join(', ')
+      )
       setSecretsInput({})
+      setJoinedGroups([])
+      setGroupsError('')
     }
   }, [selectedId, triggers])
 
@@ -165,10 +195,15 @@ export const ChannelsWebhooksPanel: React.FC<{ onOpenChats?: () => void }> = ({ 
       allow_self_chat: false,
       unauthorized_policy: 'ignore',
       unauthorized_reply_text: 'This assistant is restricted to its authorized owner.',
-      allowlist_only: false,
+      allowlist_only: true,
       allowed_senders: [],
+      allowed_groups: [],
       blocked_senders: [],
       allow_groups: false,
+      require_mention_in_groups: true,
+      mention_keywords: ['@Sam'],
+      mention_case_sensitive: true,
+      sender_routes: [],
       debounce_ms: 1200,
       rate_limit_per_min: 20,
       max_concurrent_users: 8,
@@ -180,9 +215,40 @@ export const ChannelsWebhooksPanel: React.FC<{ onOpenChats?: () => void }> = ({ 
     }
     setSelectedId('')
     setDraft(blank)
+    setKeywordsDraft('@Sam')
+    setJoinedGroups([])
+    setGroupsError('')
     setSecretsInput({})
     setSimResult(null)
     setStatusMsg(null)
+  }
+
+  const upsertRouteRule = (
+    targetId: string,
+    targetType: 'contact' | 'group',
+    patch: Partial<SenderRouteRule>
+  ) => {
+    if (!draft) return
+    const routes = [...(draft.sender_routes || [])]
+    const normMatch = targetId.trim().toLowerCase()
+    const idx = routes.findIndex((r) => r.target_id.trim().toLowerCase() === normMatch)
+    if (idx >= 0) {
+      routes[idx] = { ...routes[idx], ...patch, target_id: targetId.trim(), target_type: targetType }
+    } else {
+      routes.push({
+        target_id: targetId.trim(),
+        target_type: targetType,
+        label: patch.label || '',
+        subagent_handle: patch.subagent_handle || '',
+        require_mention: patch.require_mention ?? null,
+      })
+    }
+    setDraft({ ...draft, sender_routes: routes })
+  }
+
+  const getRouteRule = (targetId: string): SenderRouteRule | undefined => {
+    const normMatch = targetId.trim().toLowerCase()
+    return (draft?.sender_routes || []).find((r) => r.target_id.trim().toLowerCase() === normMatch)
   }
 
   const handleAddAllowedNumbers = (rawText: string) => {
@@ -200,7 +266,7 @@ export const ChannelsWebhooksPanel: React.FC<{ onOpenChats?: () => void }> = ({ 
         merged.push(it)
       }
     }
-    setDraft({ ...draft, allowlist_only: true, allowed_senders: merged })
+    setDraft({ ...draft, allowed_senders: merged })
     setAllowInput('')
   }
 
@@ -209,7 +275,76 @@ export const ChannelsWebhooksPanel: React.FC<{ onOpenChats?: () => void }> = ({ 
     setDraft({
       ...draft,
       allowed_senders: (draft.allowed_senders || []).filter((x) => x !== val),
+      sender_routes: (draft.sender_routes || []).filter((r) => r.target_id.trim().toLowerCase() !== val.trim().toLowerCase()),
     })
+  }
+
+  const handleAddAllowedGroup = (rawId: string, label?: string) => {
+    if (!draft) return
+    const clean = rawId.trim()
+    if (!clean) return
+    const items = clean
+      .split(/[,;\n]+/)
+      .map((s) => s.trim())
+      .filter(Boolean)
+    const existing = new Set((draft.allowed_groups || []).map((x) => x.trim().toLowerCase()))
+    const merged = [...(draft.allowed_groups || [])]
+    const routes = [...(draft.sender_routes || [])]
+    for (const gid of items) {
+      const gidLower = gid.toLowerCase()
+      if (!existing.has(gidLower)) {
+        existing.add(gidLower)
+        merged.push(gid)
+      }
+      if (label && !routes.some((r) => r.target_id.trim().toLowerCase() === gidLower)) {
+        routes.push({
+          target_id: gid,
+          target_type: 'group',
+          label,
+          subagent_handle: '',
+          require_mention: null,
+        })
+      }
+    }
+    setDraft({
+      ...draft,
+      allow_groups: true,
+      allowed_groups: merged,
+      sender_routes: routes,
+    })
+    if (!label) setGroupInput('')
+  }
+
+  const handleRemoveAllowedGroup = (gid: string) => {
+    if (!draft) return
+    const gidLower = gid.trim().toLowerCase()
+    setDraft({
+      ...draft,
+      allowed_groups: (draft.allowed_groups || []).filter((x) => x.trim().toLowerCase() !== gidLower),
+      sender_routes: (draft.sender_routes || []).filter((r) => r.target_id.trim().toLowerCase() !== gidLower),
+    })
+  }
+
+  const handleLoadJoinedGroups = async () => {
+    if (!draft?.id) {
+      setGroupsError('Save & Activate the WhatsApp QR trigger first to load joined groups.')
+      return
+    }
+    setLoadingGroups(true)
+    setGroupsError('')
+    try {
+      const res = await fetch(`${TRIGGERS_API}/${encodeURIComponent(draft.id)}/whatsapp-groups`).then((r) => r.json())
+      if (res.ok && Array.isArray(res.groups)) {
+        setJoinedGroups(res.groups)
+        if (res.groups.length === 0) setGroupsError('No joined WhatsApp groups found on this account.')
+      } else {
+        setGroupsError(res.error || 'Could not load WhatsApp groups. Ensure QR status is connected.')
+      }
+    } catch (e: any) {
+      setGroupsError(e?.message || 'Failed to load WhatsApp groups.')
+    } finally {
+      setLoadingGroups(false)
+    }
   }
 
   const handleAddBlockedNumbers = (rawText: string) => {
@@ -241,6 +376,13 @@ export const ChannelsWebhooksPanel: React.FC<{ onOpenChats?: () => void }> = ({ 
 
   const handleSave = async () => {
     if (!draft) return
+    if (!draft.allowlist_only && draft.routing_mode === 'subagent_multiuser' && !draft.subagent_handle.trim()) {
+      setStatusMsg({
+        ok: false,
+        text: 'When "Answer Every Incoming Message" is ON, please assign a default Target Subagent for all incoming chats.',
+      })
+      return
+    }
     setSaving(true)
     setStatusMsg(null)
     try {
@@ -248,10 +390,19 @@ export const ChannelsWebhooksPanel: React.FC<{ onOpenChats?: () => void }> = ({ 
       Object.entries(secretsInput).forEach(([k, v]) => {
         if (String(v || '').trim()) cleanSecrets[k] = String(v).trim()
       })
+      const parsedKeywords = keywordsDraft
+        .split(/[,;\n]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+      const payload = {
+        ...draft,
+        mention_keywords: parsedKeywords.length > 0 ? parsedKeywords : ['@Sam'],
+        secrets: cleanSecrets,
+      }
       const res = await fetch(TRIGGERS_API, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...draft, secrets: cleanSecrets }),
+        body: JSON.stringify(payload),
       })
       const data = await res.json()
       if (!res.ok) {
@@ -666,28 +817,74 @@ export const ChannelsWebhooksPanel: React.FC<{ onOpenChats?: () => void }> = ({ 
                 </div>
               </div>
 
-              {/* Number / Contact Allowlist & Blocklist */}
+              {/* Reply-All Toggle + Per-Number / Per-Group Exclusive Subagent Routing */}
               <div className="pt-3 border-t border-gray-800/80 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label className="flex items-center gap-2 text-xs font-bold text-emerald-300 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(draft.allowlist_only)}
-                      onChange={(e) => setDraft({ ...draft, allowlist_only: e.target.checked })}
-                      className="rounded border-gray-600"
-                    />
-                    <span>Only Respond to Allowlisted Numbers / Contacts</span>
-                  </label>
-                  <span className="text-[10px] text-gray-400">
-                    {draft.allowlist_only
-                      ? `Active: ignores everyone except ${(draft.allowed_senders || []).length} approved sender(s)${draft.owner_sender_id ? ' (+ Owner)' : ''}`
-                      : 'Currently open to all callers unless listed in Blocked Senders'}
-                  </span>
+                <div className="rounded-xl border border-gray-800 bg-gray-950/60 p-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <label className="flex items-center gap-2 text-xs font-bold text-amber-300 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={!draft.allowlist_only}
+                        onChange={(e) => setDraft({ ...draft, allowlist_only: !e.target.checked })}
+                        className="rounded border-gray-600"
+                      />
+                      <span>Answer Every Incoming Message (Reply-All Mode)</span>
+                    </label>
+                    <p className="text-[10px] text-gray-400">
+                      {!draft.allowlist_only
+                        ? 'ON: Every incoming chat uses the default Target Subagent above — except numbers/groups assigned a dedicated subagent below (ONLY that subagent replies on those chats).'
+                        : `OFF (Allowlist Only): Ignores everyone except ${(draft.allowed_senders || []).length} allowed number(s) and ${(draft.allowed_groups || []).length} allowed group(s)${draft.owner_sender_id ? ' (+ Owner)' : ''}.`}
+                    </p>
+                  </div>
+                  {!draft.allowlist_only && draft.routing_mode === 'subagent_multiuser' && !draft.subagent_handle.trim() && (
+                    <span className="text-[10px] px-2 py-1 rounded bg-rose-950/70 border border-rose-500/40 text-rose-300 font-bold">
+                      Select a default Subagent above
+                    </span>
+                  )}
                 </div>
 
-                <div className="grid grid-cols-2 gap-3 text-xs">
-                  <div className="rounded-xl border border-gray-800 bg-gray-950/70 p-3 space-y-2">
-                    <div className="flex items-center justify-between">
+                {/* Group Mention Rules */}
+                {draft.allow_groups && (
+                  <div className="rounded-xl border border-sky-900/60 bg-sky-950/20 p-3 space-y-2 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="flex items-center gap-2 text-[11px] font-bold text-sky-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={draft.require_mention_in_groups}
+                          onChange={(e) => setDraft({ ...draft, require_mention_in_groups: e.target.checked })}
+                          className="rounded border-gray-600"
+                        />
+                        <span>Only reply in WhatsApp groups when mentioned (@&lt;bot&gt; or keyword)</span>
+                      </label>
+                      <label className="flex items-center gap-1.5 text-[10px] text-gray-300 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={draft.mention_case_sensitive}
+                          onChange={(e) => setDraft({ ...draft, mention_case_sensitive: e.target.checked })}
+                          className="rounded border-gray-600"
+                        />
+                        <span>Case-sensitive match</span>
+                      </label>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] text-gray-400 whitespace-nowrap">Mention Keywords:</span>
+                      <input
+                        value={keywordsDraft}
+                        onChange={(e) => setKeywordsDraft(e.target.value)}
+                        placeholder="@Sam"
+                        className="flex-1 bg-gray-900 border border-gray-700 rounded-lg px-2.5 py-1 font-mono text-[11px] text-white"
+                      />
+                    </div>
+                    <div className="text-[10px] text-gray-400">
+                      Strict default: replies only on native WhatsApp <code>@&lt;bot-number&gt;</code> mention or exact <code>@Sam</code> (case-sensitive).
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-3 text-xs">
+                  {/* Allowed Numbers & Groups with Exclusive Subagent Assignment */}
+                  <div className="rounded-xl border border-gray-800 bg-gray-950/70 p-3 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-bold text-emerald-300">
                         Allowed Numbers / IDs ({(draft.allowed_senders || []).length})
                       </span>
@@ -722,35 +919,178 @@ export const ChannelsWebhooksPanel: React.FC<{ onOpenChats?: () => void }> = ({ 
                         Add
                       </button>
                     </div>
-                    <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                    <div className="space-y-1.5 max-h-40 overflow-y-auto">
                       {(draft.allowed_senders || []).length === 0 ? (
-                        <span className="text-[10px] text-gray-500">
+                        <span className="text-[10px] text-gray-500 block">
                           {draft.allowlist_only
                             ? 'Allowlist is empty — add numbers above (everyone else is silently ignored).'
-                            : 'Optional: add numbers like +919876543210 to restrict replies exclusively to them.'}
+                            : 'Add specific numbers here to assign them a dedicated exclusive subagent.'}
                         </span>
                       ) : (
-                        (draft.allowed_senders || []).map((num) => (
-                          <span
-                            key={num}
-                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-950/70 border border-emerald-500/40 text-emerald-200 font-mono text-[10px]"
-                          >
-                            {num}
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveAllowedNumber(num)}
-                              className="text-rose-400 hover:text-rose-300 cursor-pointer font-bold"
-                              title="Remove from allowlist"
+                        (draft.allowed_senders || []).map((num) => {
+                          const rule = getRouteRule(num)
+                          return (
+                            <div
+                              key={num}
+                              className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-emerald-950/40 border border-emerald-500/30"
                             >
-                              ×
-                            </button>
-                          </span>
-                        ))
+                              <span className="font-mono text-[10px] text-emerald-200 truncate flex-1 min-w-0" title={num}>
+                                {num}
+                              </span>
+                              <select
+                                value={rule?.subagent_handle || ''}
+                                onChange={(e) =>
+                                  upsertRouteRule(num, 'contact', { subagent_handle: e.target.value })
+                                }
+                                title="Exclusive subagent for this number"
+                                className="bg-gray-900 border border-gray-700 rounded px-1.5 py-0.5 text-[10px] text-white max-w-[155px]"
+                              >
+                                <option value="">Trigger Default</option>
+                                <option value="__main_sam__">Main SAM (Owner only)</option>
+                                <option value="__chatbot__">Safe Chatbot</option>
+                                {subagents.map((s) => (
+                                  <option key={s.handle} value={s.handle}>
+                                    @{s.handle}
+                                  </option>
+                                ))}
+                              </select>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveAllowedNumber(num)}
+                                className="text-rose-400 hover:text-rose-300 cursor-pointer font-bold px-1"
+                                title="Remove number"
+                              >
+                                ×
+                              </button>
+                            </div>
+                          )
+                        })
                       )}
+                    </div>
+
+                    {/* Allowed WhatsApp Groups Subsection */}
+                    <div className="pt-2.5 border-t border-gray-800 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-bold text-sky-300">
+                          Allowed WhatsApp Groups ({(draft.allowed_groups || []).length})
+                        </span>
+                        {draft.channel === 'whatsapp_qr' && (
+                          <button
+                            type="button"
+                            disabled={loadingGroups}
+                            onClick={handleLoadJoinedGroups}
+                            className="text-[10px] px-2 py-0.5 rounded bg-sky-950/70 border border-sky-500/40 text-sky-300 cursor-pointer disabled:opacity-50"
+                          >
+                            {loadingGroups ? 'Loading...' : 'Load Joined Groups'}
+                          </button>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          value={groupInput}
+                          onChange={(e) => setGroupInput(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault()
+                              handleAddAllowedGroup(groupInput)
+                            }
+                          }}
+                          placeholder="1203630...@g.us"
+                          className="flex-1 bg-gray-900 border border-gray-700 rounded-lg px-2.5 py-1.5 font-mono text-[11px] text-white"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleAddAllowedGroup(groupInput)}
+                          className="px-2.5 py-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold cursor-pointer"
+                        >
+                          Add Group
+                        </button>
+                      </div>
+                      {groupsError && <div className="text-[10px] text-amber-300">{groupsError}</div>}
+                      {joinedGroups.length > 0 && (
+                        <div className="max-h-28 overflow-y-auto space-y-1 p-1.5 rounded-lg bg-gray-900/70 border border-gray-800">
+                          {joinedGroups.map((g) => {
+                            const already = (draft.allowed_groups || []).some(
+                              (x) => x.trim().toLowerCase() === g.id.toLowerCase()
+                            )
+                            return (
+                              <div key={g.id} className="flex items-center justify-between gap-2 text-[10px]">
+                                <span className="truncate text-gray-200" title={`${g.subject} (${g.id})`}>
+                                  {g.subject} <span className="text-gray-500">({g.size})</span>
+                                </span>
+                                <button
+                                  type="button"
+                                  disabled={already}
+                                  onClick={() => handleAddAllowedGroup(g.id, g.subject)}
+                                  className="px-1.5 py-0.5 rounded bg-sky-700 hover:bg-sky-600 text-white cursor-pointer disabled:opacity-40"
+                                >
+                                  {already ? 'Added' : '+ Add'}
+                                </button>
+                              </div>
+                            )
+                          })}
+                        </div>
+                      )}
+                      <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                        {(draft.allowed_groups || []).length === 0 ? (
+                          <span className="text-[10px] text-gray-500 block">
+                            No WhatsApp groups added yet. Groups require @&lt;bot&gt; or @Sam mention before replying.
+                          </span>
+                        ) : (
+                          (draft.allowed_groups || []).map((gid) => {
+                            const rule = getRouteRule(gid)
+                            return (
+                              <div
+                                key={gid}
+                                className="flex items-center gap-1.5 px-2 py-1 rounded-lg bg-sky-950/40 border border-sky-500/30"
+                              >
+                                <div className="flex-1 min-w-0">
+                                  <div className="text-[10px] text-sky-200 font-semibold truncate" title={gid}>
+                                    {rule?.label || gid}
+                                  </div>
+                                  <div className="text-[9px] font-mono text-sky-400/70 truncate">
+                                    {rule?.label ? `${gid} · ` : ''}
+                                    {(rule?.require_mention ?? draft.require_mention_in_groups) ? '@mention only' : 'all msgs'}
+                                  </div>
+                                </div>
+                                <select
+                                  value={rule?.subagent_handle || ''}
+                                  onChange={(e) =>
+                                    upsertRouteRule(gid, 'group', {
+                                      label: rule?.label || '',
+                                      subagent_handle: e.target.value,
+                                      require_mention: rule?.require_mention ?? null,
+                                    })
+                                  }
+                                  title="Exclusive subagent for this group"
+                                  className="bg-gray-900 border border-gray-700 rounded px-1.5 py-0.5 text-[10px] text-white max-w-[140px]"
+                                >
+                                  <option value="">Trigger Default</option>
+                                  <option value="__chatbot__">Safe Chatbot</option>
+                                  {subagents.map((s) => (
+                                    <option key={s.handle} value={s.handle}>
+                                      @{s.handle}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveAllowedGroup(gid)}
+                                  className="text-rose-400 hover:text-rose-300 cursor-pointer font-bold px-1"
+                                  title="Remove group"
+                                >
+                                  ×
+                                </button>
+                              </div>
+                            )
+                          })
+                        )}
+                      </div>
                     </div>
                   </div>
 
-                  <div className="rounded-xl border border-gray-800 bg-gray-950/70 p-3 space-y-2">
+                  {/* Blocked Numbers */}
+                  <div className="rounded-xl border border-gray-800 bg-gray-950/70 p-3 space-y-2 h-fit">
                     <div className="text-[11px] font-bold text-rose-300">
                       Blocked Numbers / IDs ({(draft.blocked_senders || []).length})
                     </div>

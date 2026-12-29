@@ -1842,13 +1842,13 @@ async def lab_favorites_catalog():
     """Return available Tools, Automation Nodes, and Tool/Node Groups for Daily Favorites selection."""
     from core.tool_registry import TOOL_DEFINITIONS
     tools: list[dict[str, str]] = []
-    tool_groups_set: set[str] = set()
+    tool_group_items: dict[str, list[str]] = {}
     for td in TOOL_DEFINITIONS:
         name = str(td.get("name") or "").strip()
         grp = str(td.get("group") or "core").strip()
-        if grp:
-            tool_groups_set.add(grp)
         if name:
+            if grp:
+                tool_group_items.setdefault(grp, []).append(name)
             tools.append({
                 "name": name,
                 "kind": "tool",
@@ -1857,7 +1857,7 @@ async def lab_favorites_catalog():
             })
 
     nodes: list[dict[str, str]] = []
-    node_groups_set: set[str] = set()
+    node_group_items: dict[str, list[str]] = {}
     try:
         from automations.addon_registry import get_addon_registry
         reg = get_addon_registry()
@@ -1865,9 +1865,9 @@ async def lab_favorites_catalog():
             m = n.get("manifest") or {}
             nkind = str(n.get("kind") or m.get("kind") or "").strip()
             grp = str(m.get("category") or m.get("group") or "custom").strip()
-            if grp:
-                node_groups_set.add(grp)
             if nkind:
+                if grp:
+                    node_group_items.setdefault(grp, []).append(nkind)
                 nodes.append({
                     "name": nkind,
                     "title": str(m.get("title") or nkind),
@@ -1878,12 +1878,37 @@ async def lab_favorites_catalog():
     except Exception:
         pass
 
-    groups: list[dict[str, str]] = []
-    for g in sorted(tool_groups_set):
-        groups.append({"name": g, "source": "tool_group"})
-    for g in sorted(node_groups_set):
+    groups: list[dict[str, Any]] = []
+    for g in sorted(tool_group_items.keys()):
+        items_g = tool_group_items[g]
+        groups.append({
+            "name": g,
+            "source": "tool_group",
+            "count": len(items_g),
+            "items_preview": items_g[:5],
+        })
+    for g in sorted(node_group_items.keys()):
+        items_g = node_group_items[g]
         if not any(x["name"] == g for x in groups):
-            groups.append({"name": g, "source": "node_group"})
+            groups.append({
+                "name": g,
+                "source": "node_group",
+                "count": len(items_g),
+                "items_preview": items_g[:5],
+            })
+        else:
+            for x in groups:
+                if x["name"] == g:
+                    merged_count = int(x.get("count") or 0) + len(items_g)
+                    merged_prev = list(x.get("items_preview") or [])
+                    for nm in items_g:
+                        if len(merged_prev) >= 5:
+                            break
+                        if nm not in merged_prev:
+                            merged_prev.append(nm)
+                    x["count"] = merged_count
+                    x["items_preview"] = merged_prev
+                    break
 
     from core.platform_utils import get_sam_config_path
     cfg_file = get_sam_config_path()
@@ -1959,56 +1984,126 @@ async def api_search_files(q: str = "", limit: int = 20):
     return {"status": "ok", "files": results}
 
 
+def _is_blocked_artifact_path(target: Path) -> bool:
+    name_l = target.name.lower()
+    blocked_names = {
+        ".sam-config.json",
+        ".env",
+        "id_rsa",
+        "id_ed25519",
+        "id_ecdsa",
+        "credentials.json",
+        "token.json",
+    }
+    if (
+        name_l in blocked_names
+        or name_l.startswith(".env.")
+        or name_l.endswith((".pem", ".key"))
+    ):
+        return True
+    blocked_parts = {".ssh", ".gnupg", ".aws", "trigger_secrets", "wa_auth", "auth_vault"}
+    return any(part in blocked_parts for part in target.parts)
+
+
+def _allowed_artifact_roots() -> list[Path]:
+    import tempfile
+    roots = [
+        get_sam_workspace_dir().resolve(),
+        (Path.home() / "sam_workspace").resolve(),
+        (Path.home() / ".sam").resolve(),
+        Path.home().resolve(),
+        Path(tempfile.gettempdir()).resolve(),
+        Path("/tmp").resolve(),
+    ]
+    uniq: list[Path] = []
+    for r in roots:
+        if r not in uniq:
+            uniq.append(r)
+    return uniq
+
+
+def _encode_dir_token(folder: Path) -> str:
+    import base64
+    raw = str(folder.resolve()).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_dir_token(token: str) -> Path:
+    import base64
+    padded = str(token or "").strip()
+    if not padded:
+        raise HTTPException(status_code=400, detail="Missing asset directory token")
+    padded += "=" * ((4 - (len(padded) % 4)) % 4)
+    try:
+        folder_str = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid asset directory token")
+    folder = Path(folder_str).expanduser().resolve()
+    if _is_blocked_artifact_path(folder):
+        raise HTTPException(status_code=403, detail="Access denied")
+    if not any(folder == r or r in folder.parents for r in _allowed_artifact_roots()):
+        raise HTTPException(status_code=403, detail="Directory outside allowed workspace roots")
+    if not folder.exists() or not folder.is_dir():
+        raise HTTPException(status_code=404, detail="Asset directory not found")
+    return folder
+
+
 def _resolve_safe_artifact_path(raw_path: str) -> Path:
     """Resolve user-created workspace/artifact path while blocking sensitive config/system files."""
+    import re
+    import urllib.parse
+
     clean = str(raw_path or "").strip()
-    if clean.startswith("file://"):
+    if re.match(r"^file:///[A-Za-z]:", clean):
+        clean = clean[8:]
+    elif clean.startswith("file://localhost/"):
+        clean = clean[16:]
+    elif clean.startswith("file://"):
         clean = clean[7:]
+    clean = urllib.parse.unquote(clean)
     if not clean:
         raise HTTPException(status_code=400, detail="Missing file path")
 
     target = Path(clean).expanduser().resolve()
-    blocked_names = {".sam-config.json", ".env", "id_rsa", "id_ed25519"}
-    if target.name in blocked_names or any(part in (".ssh", ".gnupg") for part in target.parts):
+    if _is_blocked_artifact_path(target):
         raise HTTPException(status_code=403, detail="Access denied")
 
-    allowed_roots = [
-        get_sam_workspace_dir().resolve(),
-        (Path.home() / "sam_workspace").resolve(),
-        (Path.home() / ".sam").resolve(),
-        (Path.home() / "Downloads").resolve(),
-        (Path.home() / "Documents").resolve(),
-        (Path.home() / "Desktop").resolve(),
-        Path("/tmp").resolve(),
-    ]
-    if not any(target == r or r in target.parents for r in allowed_roots):
+    if not any(target == r or r in target.parents for r in _allowed_artifact_roots()):
         raise HTTPException(status_code=403, detail="Path outside allowed workspace directories")
     if not target.exists() or not target.is_file():
         raise HTTPException(status_code=404, detail=f"File not found: {target.name}")
     return target
 
 
-@app.get("/workspace/file")
-async def serve_workspace_file(request: Request, path: str):
-    """Serve workspace artifact binary/text cleanly with HTTP Range support for video/audio seeking."""
+def _serve_artifact_response(request: Request, target: Path):
     import mimetypes
 
-    target = _resolve_safe_artifact_path(path)
-    mime_type, _ = mimetypes.guess_type(str(target))
     ext = target.suffix.lower()
+    mime_overrides = {
+        ".html": "text/html; charset=utf-8",
+        ".htm": "text/html; charset=utf-8",
+        ".css": "text/css; charset=utf-8",
+        ".js": "application/javascript; charset=utf-8",
+        ".mjs": "application/javascript; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
+        ".svg": "image/svg+xml",
+        ".md": "text/markdown; charset=utf-8",
+        ".ts": "text/plain; charset=utf-8",
+        ".tsx": "text/plain; charset=utf-8",
+        ".py": "text/plain; charset=utf-8",
+        ".mp4": "video/mp4",
+        ".webm": "video/webm",
+        ".mp3": "audio/mpeg",
+        ".wav": "audio/wav",
+        ".pdf": "application/pdf",
+        ".woff2": "font/woff2",
+        ".woff": "font/woff",
+        ".ttf": "font/ttf",
+    }
+    mime_type = mime_overrides.get(ext)
     if not mime_type:
-        mime_overrides = {
-            ".md": "text/markdown; charset=utf-8",
-            ".ts": "text/plain; charset=utf-8",
-            ".tsx": "text/plain; charset=utf-8",
-            ".py": "text/plain; charset=utf-8",
-            ".mp4": "video/mp4",
-            ".webm": "video/webm",
-            ".mp3": "audio/mpeg",
-            ".wav": "audio/wav",
-            ".pdf": "application/pdf",
-        }
-        mime_type = mime_overrides.get(ext, "application/octet-stream")
+        guessed, _ = mimetypes.guess_type(str(target))
+        mime_type = guessed or "application/octet-stream"
 
     file_size = target.stat().st_size
     range_header = request.headers.get("range")
@@ -2039,24 +2134,60 @@ async def serve_workspace_file(request: Request, path: str):
         }
         return StreamingResponse(_iter_range(), status_code=206, media_type=mime_type, headers=headers)
 
-    return FileResponse(str(target), media_type=mime_type, headers={"Accept-Ranges": "bytes"})
+    return FileResponse(
+        str(target),
+        media_type=mime_type,
+        headers={
+            "Accept-Ranges": "bytes",
+            "Content-Disposition": "inline",
+        },
+    )
+
+
+@app.get("/workspace/file")
+async def serve_workspace_file(request: Request, path: str):
+    """Serve workspace artifact binary/text cleanly with HTTP Range support for video/audio seeking."""
+    target = _resolve_safe_artifact_path(path)
+    return _serve_artifact_response(request, target)
+
+
+@app.get("/workspace/asset/{dir_token}/{subpath:path}")
+async def serve_workspace_asset(request: Request, dir_token: str, subpath: str):
+    """Serve HTML & relative local assets (CSS/JS/images/fonts) cleanly from a verified parent folder."""
+    import urllib.parse
+
+    base_dir = _decode_dir_token(dir_token)
+    clean_sub = urllib.parse.unquote(subpath or "").lstrip("/\\")
+    if not clean_sub:
+        raise HTTPException(status_code=400, detail="Missing asset subpath")
+    candidate = (base_dir / clean_sub).resolve()
+    if candidate != base_dir and base_dir not in candidate.parents:
+        raise HTTPException(status_code=403, detail="Asset path traversal blocked")
+    target = _resolve_safe_artifact_path(str(candidate))
+    return _serve_artifact_response(request, target)
 
 
 @app.get("/workspace/preview")
-async def preview_workspace_artifact(path: str):
+async def preview_workspace_artifact(request: Request, path: str):
     """Return structured preview data for PDF, Excel/CSV, Word, PowerPoint, Code, HTML, and Media."""
     import csv
+    import urllib.parse
 
     target = _resolve_safe_artifact_path(path)
     ext = target.suffix.lower()
     stat = target.stat()
+    base_url = str(request.base_url).rstrip("/")
+    quoted_path = urllib.parse.quote(str(target), safe="")
+    dir_token = _encode_dir_token(target.parent)
+    quoted_name = urllib.parse.quote(target.name, safe="")
     base_meta = {
         "status": "ok",
         "path": str(target),
         "name": target.name,
         "ext": ext,
         "size_bytes": stat.st_size,
-        "file_url": f"http://127.0.0.1:8765/workspace/file?path={target}",
+        "file_url": f"{base_url}/workspace/file?path={quoted_path}",
+        "preview_url": f"{base_url}/workspace/asset/{dir_token}/{quoted_name}",
     }
 
     try:

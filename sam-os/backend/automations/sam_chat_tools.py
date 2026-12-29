@@ -87,9 +87,14 @@ def exec_run_node_tool(args: List[str], run_async_fn) -> Dict[str, Any]:
         test_live_node_addon(kind=kind, config=config, variables=variables)
     )
     ok = res.get("status") == "success"
+    try:
+        from subagents.runtime import format_node_tool_detail
+        detail_txt = format_node_tool_detail(res, kind=kind, limit=6000)
+    except Exception:
+        detail_txt = res.get("remarks") or res.get("error") or f"Node {kind} finished."
     return {
         "status": "success" if ok else "failed",
-        "remarks": res.get("remarks") or res.get("error") or f"Node {kind} finished.",
+        "remarks": detail_txt,
         "result": res,
     }
 

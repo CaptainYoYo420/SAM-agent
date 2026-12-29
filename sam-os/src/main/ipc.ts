@@ -777,8 +777,15 @@ export function registerIpcHandlers(win: BrowserWindow): void {
       let cleanPath = (filePath || '').trim()
       if (/^file:\/\/\/[A-Za-z]:/.test(cleanPath)) {
         cleanPath = cleanPath.slice(8)
+      } else if (cleanPath.startsWith('file://localhost/')) {
+        cleanPath = cleanPath.slice(16)
       } else if (cleanPath.startsWith('file://')) {
         cleanPath = cleanPath.slice(7)
+      }
+      try {
+        cleanPath = decodeURIComponent(cleanPath)
+      } catch {
+        // Keep raw path if percent-encoding is malformed
       }
       if (cleanPath === '~' || cleanPath.startsWith('~/') || cleanPath.startsWith('~\\')) {
         cleanPath = join(homedir(), cleanPath.slice(2))

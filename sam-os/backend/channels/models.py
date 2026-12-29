@@ -45,8 +45,16 @@ def normalize_sender_id(channel: str, raw_sender: str) -> str:
 def sender_ids_match(channel: str, candidate: str, target: str) -> bool:
     """Compare normalized channel identities with country-code tolerant matching for WhatsApp phones.
 
+    Group JIDs (`@g.us`) are matched strictly as exact group IDs so they never collide with phone numbers.
     E.g. `7078778561`, `+917078778561`, and `917078778561@s.whatsapp.net` all match safely.
     """
+    cand_raw = str(candidate or "").strip().lower()
+    tgt_raw = str(target or "").strip().lower()
+    if not cand_raw or not tgt_raw:
+        return False
+    if cand_raw.endswith("@g.us") or tgt_raw.endswith("@g.us"):
+        return cand_raw == tgt_raw
+
     cand = normalize_sender_id(channel, candidate)
     tgt = normalize_sender_id(channel, target)
     if not cand or not tgt:
@@ -66,6 +74,33 @@ def split_owner_list(raw: Any) -> List[str]:
     if isinstance(raw, str):
         return [p.strip() for p in re.split(r"[,;\n]+", raw) if p.strip()]
     return []
+
+
+class SenderRouteRule(BaseModel):
+    """Per-number or per-group exclusive routing rule."""
+
+    target_id: str
+    target_type: Literal["contact", "group"] = "contact"
+    label: str = ""
+    # "" = use trigger default; "__main_sam__" = Main SAM (owner only); "__chatbot__" = safe chatbot; else specialist handle
+    subagent_handle: str = ""
+    require_mention: Optional[bool] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_target_type(cls, data: Any) -> Any:
+        if isinstance(data, dict):
+            d = dict(data)
+            tid = str(d.get("target_id") or "").strip()
+            d["target_id"] = tid
+            if tid.lower().endswith("@g.us"):
+                d["target_type"] = "group"
+            elif d.get("target_type") not in ("contact", "group"):
+                d["target_type"] = "contact"
+            d["subagent_handle"] = str(d.get("subagent_handle") or "").strip()
+            d["label"] = str(d.get("label") or "").strip()
+            return d
+        return data
 
 
 class TriggerBinding(BaseModel):
@@ -91,8 +126,13 @@ class TriggerBinding(BaseModel):
     # Multi-user access & concurrency guardrails
     allowlist_only: bool = False
     allowed_senders: List[str] = Field(default_factory=list)
+    allowed_groups: List[str] = Field(default_factory=list)
     blocked_senders: List[str] = Field(default_factory=list)
     allow_groups: bool = False
+    require_mention_in_groups: bool = True
+    mention_keywords: List[str] = Field(default_factory=lambda: ["@Sam"])
+    mention_case_sensitive: bool = True
+    sender_routes: List[SenderRouteRule] = Field(default_factory=list)
     debounce_ms: int = 1200
     rate_limit_per_min: int = 20
     max_concurrent_users: int = 8
@@ -115,11 +155,15 @@ class TriggerBinding(BaseModel):
             d = dict(data)
             if "allowed_senders" in d:
                 d["allowed_senders"] = split_owner_list(d["allowed_senders"])
+            if "allowed_groups" in d:
+                d["allowed_groups"] = split_owner_list(d["allowed_groups"])
             if "blocked_senders" in d:
                 d["blocked_senders"] = split_owner_list(d["blocked_senders"])
-            # Auto-enable allowlist_only if caller supplied allowed_senders without explicitly setting allowlist_only=False
+            if "mention_keywords" in d:
+                d["mention_keywords"] = split_owner_list(d["mention_keywords"])
+            # Auto-enable allowlist_only if caller supplied allowed_senders/allowed_groups without explicitly setting allowlist_only=False
             if d.get("allowlist_only") is None:
-                d["allowlist_only"] = bool(d.get("allowed_senders"))
+                d["allowlist_only"] = bool(d.get("allowed_senders") or d.get("allowed_groups"))
             return d
         return data
 
@@ -179,6 +223,8 @@ class UnifiedInboundMessage(BaseModel):
     media_paths: List[str] = Field(default_factory=list)
     is_group: bool = False
     is_from_self: bool = False
+    mentioned_jids: List[str] = Field(default_factory=list)
+    is_mentioned_me: bool = False
     raw_payload: Dict[str, Any] = Field(default_factory=dict)
     headers: Dict[str, str] = Field(default_factory=dict)
     query_params: Dict[str, str] = Field(default_factory=dict)
