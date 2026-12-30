@@ -79,6 +79,20 @@ def resolve_tool_binary(name: str, extra_dirs: Optional[List[Path]] = None) -> O
     search_dirs: List[Path] = []
     if extra_dirs:
         search_dirs.extend(Path(d) for d in extra_dirs if d)
+    env_bin_dir = os.environ.get("SAM_BIN_DIR", "").strip()
+    if env_bin_dir:
+        search_dirs.append(Path(env_bin_dir).expanduser())
+    # Bundled binaries inside SAM install folder (resources/bin) and dev tree
+    try:
+        exe_dir = Path(sys.executable).resolve().parent if sys.executable else Path.cwd()
+        search_dirs.extend([
+            Path(__file__).resolve().parents[2] / "resources" / "bin",
+            exe_dir / "bin",
+            exe_dir.parent / "bin",
+            exe_dir.parent.parent / "bin",
+        ])
+    except Exception:
+        pass
     search_dirs.append(Path.home() / ".sam" / "bin")
     if get_sam_app_home() is not None:
         search_dirs.append(get_sam_home_dir() / "bin")

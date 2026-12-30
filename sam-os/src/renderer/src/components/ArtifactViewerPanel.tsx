@@ -19,6 +19,7 @@ import {
   ChevronRight,
 } from 'lucide-react'
 import MarkdownRenderer from './MarkdownRenderer'
+import PdfCanvasViewer from './PdfCanvasViewer'
 import { useSamTheme } from '../utils/samTheme'
 
 const API_BASE = 'http://127.0.0.1:8765'
@@ -40,7 +41,10 @@ interface PreviewPayload {
   preview_url?: string
   kind: 'spreadsheet' | 'docx' | 'pptx' | 'pdf' | 'image' | 'video' | 'audio' | 'html' | 'markdown' | 'code'
   content?: string
-  sheets?: Array<{ name: string; headers: string[]; rows: string[][]; total_rows: number }>
+  offset?: number
+  limit?: number
+  total_pages?: number
+  sheets?: Array<{ name: string; headers: string[]; rows: string[][]; total_rows: number; has_more?: boolean }>
   blocks?: Array<{ type: string; style?: string; text: string }>
   tables?: string[][][]
   slides?: Array<{ slide_num: number; texts: string[]; notes?: string }>
@@ -91,6 +95,7 @@ export const ArtifactViewerPanel: React.FC<ArtifactViewerPanelProps> = ({
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const [activeSheetIdx, setActiveSheetIdx] = useState(0)
+  const [sheetOffset, setSheetOffset] = useState(0)
   const [subView, setSubView] = useState<'preview' | 'source'>('preview')
   const [selectionQuote, setSelectionQuote] = useState<ArtifactSelectionQuote | null>(null)
   const [panelWidth, setPanelWidth] = useState<number>(() => {
@@ -152,19 +157,22 @@ export const ArtifactViewerPanel: React.FC<ArtifactViewerPanelProps> = ({
     window.addEventListener('mouseup', handleUp)
   }, [])
 
-  const loadPreview = useCallback(async (targetPath: string) => {
+  const loadPreview = useCallback(async (targetPath: string, nextOffset: number = 0) => {
     if (!targetPath) return
     setLoading(true)
     setError(null)
     setSelectionQuote(null)
-    setActiveSheetIdx(0)
+    if (nextOffset === 0) setActiveSheetIdx(0)
     try {
-      const resp = await fetch(`${API_BASE}/workspace/preview?path=${encodeURIComponent(targetPath)}`)
+      const resp = await fetch(
+        `${API_BASE}/workspace/preview?path=${encodeURIComponent(targetPath)}&offset=${nextOffset}&limit=200`
+      )
       const json = await resp.json()
       if (!resp.ok) {
         throw new Error(json?.detail || `HTTP ${resp.status}`)
       }
       setData(json as PreviewPayload)
+      setSheetOffset(nextOffset)
       setSubView(json?.kind === 'code' ? 'source' : 'preview')
     } catch (err: any) {
       setData(null)
@@ -175,7 +183,8 @@ export const ArtifactViewerPanel: React.FC<ArtifactViewerPanelProps> = ({
   }, [])
 
   useEffect(() => {
-    loadPreview(artifactPath)
+    setSheetOffset(0)
+    loadPreview(artifactPath, 0)
   }, [artifactPath, loadPreview])
 
   // Listen to text selection anywhere inside panel body (or iframe selection postMessage)
@@ -486,13 +495,20 @@ export const ArtifactViewerPanel: React.FC<ArtifactViewerPanelProps> = ({
 
         {!loading && !error && data && (
           <>
-            {/* PDF Viewer */}
+            {/* PDF Viewer (PDF.js canvas + selectable text layer across Linux/Windows/macOS) */}
             {data.kind === 'pdf' && subView === 'preview' && (
-              <iframe
-                src={data.file_url}
-                title={data.name}
-                style={{ pointerEvents: isDraggingResize ? 'none' : 'auto' }}
-                className="w-full h-full min-h-[540px] rounded-xl border border-slate-700/50 bg-white"
+              <PdfCanvasViewer
+                fileUrl={data.file_url}
+                fileName={data.name}
+                isDark={isDark}
+                onTextSelected={(txt, pg) =>
+                  setSelectionQuote({
+                    filePath: data.path,
+                    fileName: data.name,
+                    contextLabel: `Page ${pg} in ${data.name}`,
+                    excerpt: txt.slice(0, 1200),
+                  })
+                }
               />
             )}
             {data.kind === 'pdf' && subView === 'source' && (
@@ -593,8 +609,30 @@ export const ArtifactViewerPanel: React.FC<ArtifactViewerPanelProps> = ({
                   </div>
                 )}
 
-                <div className="text-[10px] opacity-65">
-                  Tip: Highlight text or click any row to ask SAM about specific rows/cells.
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                  <span className="opacity-65">
+                    Showing rows {sheetOffset + 1}–{sheetOffset + activeSheet.rows.length} of {activeSheet.total_rows} · click any row to ask SAM.
+                  </span>
+                  {activeSheet.total_rows > 200 && (
+                    <div className="flex items-center gap-1 font-mono">
+                      <button
+                        type="button"
+                        disabled={sheetOffset <= 0}
+                        onClick={() => loadPreview(artifactPath, Math.max(0, sheetOffset - 200))}
+                        className="px-2 py-0.5 rounded border border-slate-700/50 disabled:opacity-35 cursor-pointer"
+                      >
+                        Prev 200
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!activeSheet.has_more}
+                        onClick={() => loadPreview(artifactPath, sheetOffset + 200)}
+                        className="px-2 py-0.5 rounded border border-slate-700/50 disabled:opacity-35 cursor-pointer"
+                      >
+                        Next 200
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 <div className="overflow-auto rounded-xl border border-slate-700/50">
@@ -627,7 +665,7 @@ export const ArtifactViewerPanel: React.FC<ArtifactViewerPanelProps> = ({
                             isDark ? 'hover:bg-cyan-950/30 border-b border-slate-800/70' : 'hover:bg-cyan-50 border-b border-slate-200'
                           }`}
                         >
-                          <td className="px-2 py-1 opacity-50">{ri + 2}</td>
+                          <td className="px-2 py-1 opacity-50">{sheetOffset + ri + 2}</td>
                           {activeSheet.headers.map((_, ci) => (
                             <td key={ci} className="px-2.5 py-1 max-w-[220px] truncate" title={row[ci] || ''}>
                               {row[ci] ?? ''}

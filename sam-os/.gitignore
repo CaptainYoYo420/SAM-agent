@@ -17,6 +17,9 @@ backend/__pycache__/
 backend/channels/wa_bridge/node_modules/
 backend/channels/wa_bridge/.cache/
 
+# Bundled static ffmpeg/ffprobe binaries (fetched via scripts/fetch_media_bins.py)
+resources/bin/
+
 # Node dependencies & logs
 node_modules/
 firebase-admin/node_modules/

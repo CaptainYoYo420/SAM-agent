@@ -2167,11 +2167,55 @@ async def serve_workspace_asset(request: Request, dir_token: str, subpath: str):
     return _serve_artifact_response(request, target)
 
 
+@app.post("/workspace/preview-inline")
+async def preview_inline_html(request: Request):
+    """Save an inline HTML code snippet to ~/.sam/media_cache/html_previews/ for live ArtifactViewerPanel rendering."""
+    import hashlib
+    import re
+    import urllib.parse
+
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload")
+    html_code = str(body.get("html") or "")
+    if not html_code.strip():
+        raise HTTPException(status_code=400, detail="Missing HTML content")
+    raw_name = str(body.get("name") or "snippet.html").strip()
+    safe_stem = re.sub(r"[^a-zA-Z0-9_-]+", "_", Path(raw_name).stem).strip("_") or "snippet"
+    digest = hashlib.sha256(html_code.encode("utf-8")).hexdigest()[:10]
+    out_dir = Path.home() / ".sam" / "media_cache" / "html_previews"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    target = (out_dir / f"{safe_stem}_{digest}.html").resolve()
+    target.write_text(html_code, encoding="utf-8")
+
+    base_url = str(request.base_url).rstrip("/")
+    quoted_path = urllib.parse.quote(str(target), safe="")
+    dir_token = _encode_dir_token(target.parent)
+    quoted_name = urllib.parse.quote(target.name, safe="")
+    return {
+        "status": "ok",
+        "path": str(target),
+        "name": target.name,
+        "kind": "html",
+        "file_url": f"{base_url}/workspace/file?path={quoted_path}",
+        "preview_url": f"{base_url}/workspace/asset/{dir_token}/{quoted_name}",
+    }
+
+
 @app.get("/workspace/preview")
-async def preview_workspace_artifact(request: Request, path: str):
-    """Return structured preview data for PDF, Excel/CSV, Word, PowerPoint, Code, HTML, and Media."""
+async def preview_workspace_artifact(
+    request: Request,
+    path: str,
+    offset: int = 0,
+    limit: int = 200,
+):
+    """Return structured preview data for PDF, Excel/CSV (paginated), Word, PowerPoint, Code, HTML, and Media."""
     import csv
     import urllib.parse
+
+    eff_offset = max(0, int(offset or 0))
+    eff_limit = max(10, min(500, int(limit or 200)))
 
     target = _resolve_safe_artifact_path(path)
     ext = target.suffix.lower()
@@ -2188,6 +2232,8 @@ async def preview_workspace_artifact(request: Request, path: str):
         "size_bytes": stat.st_size,
         "file_url": f"{base_url}/workspace/file?path={quoted_path}",
         "preview_url": f"{base_url}/workspace/asset/{dir_token}/{quoted_name}",
+        "offset": eff_offset,
+        "limit": eff_limit,
     }
 
     try:
@@ -2195,29 +2241,56 @@ async def preview_workspace_artifact(request: Request, path: str):
             import openpyxl
             wb = openpyxl.load_workbook(str(target), data_only=True, read_only=True)
             sheets = []
-            for sname in wb.sheetnames[:12]:
+            for sname in wb.sheetnames[:16]:
                 ws = wb[sname]
-                rows_all = []
+                headers: list[str] = []
+                body: list[list[str]] = []
+                data_idx = 0
+                total_rows = 0
                 for idx, row in enumerate(ws.iter_rows(values_only=True)):
-                    if idx >= 250:
+                    if idx == 0:
+                        headers = ["" if v is None else str(v) for v in row[:40]]
+                        continue
+                    total_rows += 1
+                    if data_idx >= eff_offset and len(body) < eff_limit:
+                        body.append(["" if v is None else str(v) for v in row[:40]])
+                    data_idx += 1
+                    if total_rows >= 50000 and len(body) >= eff_limit:
                         break
-                    rows_all.append(["" if v is None else str(v) for v in row[:40]])
-                headers = rows_all[0] if rows_all else []
-                body = rows_all[1:] if len(rows_all) > 1 else []
-                sheets.append({"name": sname, "headers": headers, "rows": body, "total_rows": len(body)})
+                sheets.append({
+                    "name": sname,
+                    "headers": headers,
+                    "rows": body,
+                    "total_rows": total_rows,
+                    "has_more": (eff_offset + len(body)) < total_rows,
+                })
             wb.close()
             return {**base_meta, "kind": "spreadsheet", "sheets": sheets}
 
         if ext in (".csv", ".tsv"):
             delim = "\t" if ext == ".tsv" else ","
-            text = target.read_text(encoding="utf-8", errors="replace")
-            reader = list(csv.reader(text.splitlines()[:250], delimiter=delim))
-            headers = reader[0] if reader else []
-            body = reader[1:] if len(reader) > 1 else []
+            headers = []
+            body = []
+            total_rows = 0
+            with open(target, "r", encoding="utf-8-sig", errors="replace", newline="") as cf:
+                reader = csv.reader(cf, delimiter=delim)
+                for idx, row in enumerate(reader):
+                    if idx == 0:
+                        headers = row[:40]
+                        continue
+                    total_rows += 1
+                    if (idx - 1) >= eff_offset and len(body) < eff_limit:
+                        body.append(row[:40])
             return {
                 **base_meta,
                 "kind": "spreadsheet",
-                "sheets": [{"name": target.name, "headers": headers, "rows": body, "total_rows": len(body)}],
+                "sheets": [{
+                    "name": target.name,
+                    "headers": headers,
+                    "rows": body,
+                    "total_rows": total_rows,
+                    "has_more": (eff_offset + len(body)) < total_rows,
+                }],
             }
 
         if ext == ".docx":
@@ -2256,14 +2329,24 @@ async def preview_workspace_artifact(request: Request, path: str):
 
         if ext == ".pdf":
             pages = []
+            total_pages = 0
             try:
-                from pypdf import PdfReader
-                reader = PdfReader(str(target))
-                for idx, page in enumerate(reader.pages[:40], 1):
-                    pages.append({"page": idx, "text": (page.extract_text() or "").strip()})
+                try:
+                    import fitz
+                    doc = fitz.open(str(target))
+                    total_pages = doc.page_count
+                    for idx in range(min(total_pages, 60)):
+                        pages.append({"page": idx + 1, "text": (doc.load_page(idx).get_text("text") or "").strip()})
+                    doc.close()
+                except Exception:
+                    from pypdf import PdfReader
+                    reader = PdfReader(str(target))
+                    total_pages = len(reader.pages)
+                    for idx, page in enumerate(reader.pages[:60], 1):
+                        pages.append({"page": idx, "text": (page.extract_text() or "").strip()})
             except Exception as pdf_err:
                 pages = [{"page": 1, "text": f"(Text extraction unavailable: {pdf_err})"}]
-            return {**base_meta, "kind": "pdf", "pages": pages}
+            return {**base_meta, "kind": "pdf", "total_pages": total_pages, "pages": pages}
 
         if ext in (".png", ".jpg", ".jpeg", ".webp", ".gif", ".svg"):
             svg_text = target.read_text(encoding="utf-8", errors="replace") if ext == ".svg" else ""

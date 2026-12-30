@@ -77,6 +77,8 @@ hiddenimports = [
     "bs4",
     "lxml",
     "pypdf",
+    "fitz",
+    "pymupdf",
     "docx",
     "pptx",
     "psutil",
@@ -125,7 +127,7 @@ for ns_pkg in ("chromadb", "browser_use"):
         except Exception:
             pass
 
-for all_pkg in ("chromadb", "chromadb_rust_bindings", "onnxruntime", "huggingface_hub"):
+for all_pkg in ("chromadb", "chromadb_rust_bindings", "onnxruntime", "huggingface_hub", "pymupdf"):
     if importlib.util.find_spec(all_pkg) is not None:
         try:
             d, b, h = collect_all(all_pkg)

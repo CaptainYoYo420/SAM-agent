@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, screen, session, nativeImage, nativeTheme } from 'electron'
+import { app, BrowserWindow, Menu, screen, session, desktopCapturer, nativeImage, nativeTheme } from 'electron'
 import { join, dirname } from 'path'
 import { homedir, tmpdir } from 'os'
 import { spawn, ChildProcess, execSync } from 'child_process'
@@ -538,6 +538,26 @@ function createWindow(): void {
 app.whenReady().then(() => {
   ensureLinuxDesktopIntegration()
   if (session?.defaultSession) {
+    // Enable reliable cross-platform getDisplayMedia() screen sharing in Electron (Linux/Windows/macOS)
+    try {
+      session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
+        try {
+          const sources = await desktopCapturer.getSources({
+            types: ['screen', 'window'],
+            thumbnailSize: { width: 320, height: 180 },
+          })
+          const screenSource = sources.find((s) => s.id.startsWith('screen:')) || sources[0]
+          if (screenSource) {
+            callback({ video: screenSource })
+          } else {
+            callback({})
+          }
+        } catch {
+          callback({})
+        }
+      })
+    } catch {}
+
     session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
       const responseHeaders = { ...details.responseHeaders }
       delete responseHeaders['x-frame-options']

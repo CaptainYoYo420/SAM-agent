@@ -1756,11 +1756,13 @@ Return ONLY a valid JSON object matching the schema below. Do not include markdo
                 "list_samscripts / get_samscript / save_samscript / validate_samscript / export_automation_app (@automation_builder).",
             ],
             "Media Explore Tools": [
-                "view_image [path, query]: Attach/inspect an image file directly (collapses to [viewed] next turn).",
-                "view_video [path, query]: Attach/inspect a video file directly on a native video model (collapses to [viewed] next turn).",
-                "listen_file [path, query]: Attach/listen to an audio file directly on a native audio model (collapses to [viewed] next turn).",
-                "download_page_media [url, media_type, tab_name, max_height, filename, output_dir]: Download video/Reel/image/audio/file from YouTube, Instagram, Facebook, or direct URL so view_video / view_image / upload_file_to_web can use it.",
-                "generate_image / generate_video / generate_music / generate_audio: Generate images, videos (Veo/Omni), music tracks (Lyria 3.5/3), or speech audio (TTS) into ~/sam_workspace/media/ using the Lab-configured models.",
+                "view_image [path, query]: Attach a small image directly (1-turn). Use `inspect_media_notes` for permanent OCR/design notes.",
+                "view_video / listen_file [path, query]: Isolated FFmpeg-proxy inspector returning permanent timestamped notes.",
+                "inspect_media_notes [path, context_prompt, detail_level, start_sec, end_sec, save_notes_path, pin_to_notepad]: Analyze image/video/audio with context, save permanent .md notes, and remember them across turns.",
+                "extract_video_frames [path, mode, interval_sec, timestamps, scene_threshold, start_sec, end_sec, max_frames, width, contact_sheet]: Slice video into PNG/JPG frames + labeled contact-sheet grid.",
+                "render_html_to_image [html, html_path, output_path, width, height, full_page]: Render HTML code or file to PNG for visual inspection.",
+                "download_page_media [url, media_type, tab_name, max_height, filename, output_dir]: Download video/Reel/image/audio/file from YouTube, Instagram, Facebook, or direct URL.",
+                "generate_image / generate_video / generate_music / generate_audio: Generate images, videos (Veo/Omni), music tracks (Lyria 3.5/3), or speech audio (TTS) into ~/sam_workspace/media/.",
             ],
             "Browser Tools": [
                 "grab_page_media [media_name, tab_name, media_type, limit, download, mode, min_image_kb]: Select mode='names_only' (list media names) or mode='download' (download available/matching media directly); automatically filters out images below 500 KB.",

@@ -340,8 +340,46 @@ class LiveNotepadManager:
         with self._lock:
             path = self._resolve_note_path(file_name=file_name)
             existing = self._ensure_file_exists(path)
-            start_line = len(existing.splitlines()) + 1
             block = str(content or "").rstrip()
+            # Never append plain Markdown bullets after </html> on an .html/.htm file!
+            if path.suffix.lower() in (".html", ".htm") and existing.strip():
+                stripped_b = block.lstrip().lower()
+                is_html_snippet = stripped_b.startswith("<") or "<!doctype" in stripped_b
+                import html as _html_esc
+                import re as _re
+                safe_insert = (
+                    block
+                    if is_html_snippet
+                    else (
+                        '<div class="sam-note-entry" style="margin:10px 0;padding:8px 12px;'
+                        'border-left:3px solid #06b6d4;background:#f8fafc;color:#0f172a;'
+                        'white-space:pre-wrap;font-family:system-ui,sans-serif;">'
+                        + _html_esc.escape(block)
+                        + "</div>"
+                    )
+                )
+                if _re.search(r"</body\s*>", existing, _re.IGNORECASE):
+                    next_content = _re.sub(
+                        r"</body\s*>",
+                        f"{safe_insert}\n</body>",
+                        existing,
+                        count=1,
+                        flags=_re.IGNORECASE,
+                    )
+                elif _re.search(r"</html\s*>", existing, _re.IGNORECASE):
+                    next_content = _re.sub(
+                        r"</html\s*>",
+                        f"{safe_insert}\n</html>",
+                        existing,
+                        count=1,
+                        flags=_re.IGNORECASE,
+                    )
+                else:
+                    next_content = existing.rstrip() + "\n" + safe_insert + "\n"
+                end_line = len(next_content.splitlines())
+                return self._write_note(path, next_content, edited_lines=[max(1, end_line - 1)])
+
+            start_line = len(existing.splitlines()) + 1
             if existing.strip():
                 next_content = existing.rstrip() + "\n" + block + "\n"
             else:

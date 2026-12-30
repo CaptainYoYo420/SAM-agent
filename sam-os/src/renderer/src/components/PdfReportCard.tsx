@@ -12,10 +12,17 @@ export const PdfReportCard: React.FC<PdfReportCardProps> = ({ filePath, title })
 
   // Extract clean file name and path
   let cleanPath = filePath.trim()
-  if (cleanPath.startsWith('file://')) {
+  if (/^file:\/\/\/[A-Za-z]:/i.test(cleanPath)) {
+    cleanPath = cleanPath.slice(8)
+  } else if (cleanPath.startsWith('file://localhost/')) {
+    cleanPath = cleanPath.slice(16)
+  } else if (/^file:\/\//i.test(cleanPath)) {
     cleanPath = cleanPath.slice(7)
   }
-  const fileName = title || cleanPath.split('/').pop() || 'Generated_Report.pdf'
+  try {
+    cleanPath = decodeURIComponent(cleanPath)
+  } catch {}
+  const fileName = title || cleanPath.split(/[\\/]/).pop() || 'Generated_Report.pdf'
 
   const handlePreviewPdf = () => {
     window.dispatchEvent(new CustomEvent('sam:open-artifact', { detail: { path: cleanPath } }))

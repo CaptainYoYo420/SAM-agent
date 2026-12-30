@@ -1251,7 +1251,22 @@ const AppInner: React.FC = () => {
       }
       const evChatId = String(evt.chat_id || '')
       const curChatId = messagesOwnerChatIdRef.current || activeChatIdRef.current
-      if (evChatId && curChatId && evChatId !== curChatId) return
+      if (evChatId && curChatId && evChatId !== curChatId) {
+        if (evType === 'chat_delegation_started') {
+          setMessages((prev) => [
+            ...prev,
+            {
+              id: `dlg-notice-${String(evt.task_id || Date.now())}`,
+              role: 'sam',
+              text: `🎙️ **Main SAM started a delegated task** in chat \`${evChatId}\`: ${String(evt.task || '')}`,
+              timestamp: new Date(),
+              isDelegatedRunning: true,
+              statusHistory: ['Running in another chat session...'],
+            },
+          ])
+        }
+        return
+      }
 
       const userMsgId = String(evt.user_message_id || '')
       const samMsgId = String(evt.sam_message_id || '')
@@ -1260,6 +1275,8 @@ const AppInner: React.FC = () => {
       if (evType === 'chat_delegation_started') {
         const now = Number(evt.timestamp_ms || Date.now())
         const rawTask = String(evt.task || '').trim()
+        setIsLoading(true)
+        setCurrentStatus('Main SAM took over from Live Voice...')
         setMessages((prev) => {
           const filtered = prev.filter((m) => m.id !== userMsgId && m.id !== samMsgId)
           const next: ChatMessage[] = [...filtered]
@@ -1278,12 +1295,17 @@ const AppInner: React.FC = () => {
             timestamp: new Date(now + 1),
             statusHistory: ['Main SAM took over from Live Voice...'],
             steps: [],
+            isDelegatedRunning: true,
           })
           return normalizeUniqueMessages(next)
         })
       } else if (evType === 'chat_delegation_step') {
         const inner = evt.event || {}
         const innerType = String(inner.type || '')
+        if (innerType === 'status') {
+          const stLive = String(inner.data || inner.message || '').trim()
+          if (stLive) setCurrentStatus(stLive)
+        }
         setMessages((prev) => {
           const idx = prev.findIndex((m) => m.id === samMsgId)
           if (idx === -1) return prev
@@ -1294,13 +1316,13 @@ const AppInner: React.FC = () => {
             if (st) {
               const hist = [...(target.statusHistory || [])]
               if (hist[hist.length - 1] !== st) hist.push(st)
-              nextMsg = { ...target, statusHistory: hist.slice(-12) }
+              nextMsg = { ...target, statusHistory: hist.slice(-12), isDelegatedRunning: true }
             }
           } else if (innerType === 'step') {
             const stepObj = inner.step && typeof inner.step === 'object' ? inner.step : inner
             const existingSteps = [...(target.steps || [])]
             existingSteps.push(stepObj)
-            nextMsg = { ...target, steps: existingSteps }
+            nextMsg = { ...target, steps: existingSteps, isDelegatedRunning: true }
           }
           if (nextMsg === target) return prev
           const copy = [...prev]
@@ -1308,6 +1330,8 @@ const AppInner: React.FC = () => {
           return copy
         })
       } else if (evType === 'chat_delegation_complete') {
+        setIsLoading(false)
+        setCurrentStatus('')
         const finalText = String(evt.final_text || 'Completed task.')
         const steps = Array.isArray(evt.steps) ? evt.steps : undefined
         const statusHistory = Array.isArray(evt.status_history) ? evt.status_history : undefined
@@ -1327,6 +1351,7 @@ const AppInner: React.FC = () => {
                 steps: steps || [],
                 statusHistory,
                 thinkingDuration,
+                isDelegatedRunning: false,
                 isError,
               },
             ])
@@ -1338,6 +1363,7 @@ const AppInner: React.FC = () => {
             steps: steps || copy[idx].steps || [],
             statusHistory: statusHistory || copy[idx].statusHistory,
             thinkingDuration: thinkingDuration ?? copy[idx].thinkingDuration,
+            isDelegatedRunning: false,
             isError,
           }
           return normalizeUniqueMessages(copy)
@@ -1369,7 +1395,7 @@ const AppInner: React.FC = () => {
           steps: tools.map((t, idx) => ({
             step_num: idx + 1,
             action: t.name,
-            result: t.result || (t.status === 'success' ? 'Completed' : 'Failed'),
+            result: t.result || (t.status === 'success' ? 'Completed' : (t.status === 'running' ? 'Running...' : 'Failed')),
             success: t.status !== 'failed',
           })),
         })

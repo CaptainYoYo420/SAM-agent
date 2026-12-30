@@ -510,6 +510,16 @@ class ExtendedToolsExecutor:
             }
 
         try:
+            ext_lower = os.path.splitext(full_path)[1].lower()
+            if ext_lower == ".pdf":
+                from automation.pdf_reader import inspect_pdf_outline, read_pdf_pages
+                if outline_mode:
+                    return inspect_pdf_outline(full_path)
+                return read_pdf_pages(full_path, start_page=start_line, end_page=end_line)
+            if ext_lower in (".xlsx", ".xlsm", ".csv", ".tsv"):
+                from automation.table_query import inspect_table_schema
+                return inspect_table_schema(full_path)
+
             size = os.path.getsize(full_path)
             with open(full_path, "r", errors="replace") as f:
                 all_lines = f.read().splitlines()
@@ -1320,6 +1330,198 @@ class ExtendedToolsExecutor:
     def handle_listen_file(self, args: List[str]) -> Dict[str, Any]:
         """Listen file [ path, query ] via native Gemini audio failover engine."""
         return self._run_media_tool(args, "audio")
+
+    # 14b. Permanent Media Notes (path, context_prompt, detail_level, start_sec, end_sec, save_notes_path, pin_to_notepad)
+    def handle_inspect_media_notes(self, args: List[str]) -> Dict[str, Any]:
+        from automation.media_inspector import inspect_media_notes, run_sync_media_coro
+
+        if not args or not str(args[0]).strip():
+            return {"status": "failed", "remarks": "Missing media file path.", "result": None}
+        path = resolve_file_path(str(args[0]).strip())
+        context_prompt = str(args[1]).strip() if len(args) > 1 and args[1] is not None else ""
+        detail_level = str(args[2]).strip().lower() if len(args) > 2 and str(args[2] or "").strip() else "balanced"
+        start_sec = float(args[3]) if len(args) > 3 and str(args[3] or "").strip() not in ("", "None", "null") else None
+        end_sec = float(args[4]) if len(args) > 4 and str(args[4] or "").strip() not in ("", "None", "null") else None
+        save_notes_path = str(args[5]).strip() if len(args) > 5 and args[5] is not None else ""
+        pin_raw = str(args[6]).strip().lower() if len(args) > 6 and args[6] is not None else "false"
+        pin_to_notepad = pin_raw in ("1", "true", "yes")
+        return run_sync_media_coro(
+            inspect_media_notes(
+                path=path,
+                context_prompt=context_prompt,
+                detail_level=detail_level,
+                start_sec=start_sec,
+                end_sec=end_sec,
+                save_notes_path=save_notes_path,
+                pin_to_notepad=pin_to_notepad,
+            )
+        )
+
+    # 14c. Video frame slices & contact sheet (path, mode, interval_sec, timestamps_json, scene_threshold, start_sec, end_sec, max_frames, width, contact_sheet, output_dir)
+    def handle_extract_video_frames(self, args: List[str]) -> Dict[str, Any]:
+        import json as _json
+        from automation.media_inspector import extract_video_frames
+
+        if not args or not str(args[0]).strip():
+            return {"status": "failed", "remarks": "Missing video file path.", "result": None}
+        path = resolve_file_path(str(args[0]).strip())
+        mode = str(args[1]).strip() if len(args) > 1 and str(args[1] or "").strip() else "scene_change"
+        interval_sec = float(args[2]) if len(args) > 2 and str(args[2] or "").strip() not in ("", "None", "null") else 5.0
+        timestamps: Optional[List[float]] = None
+        if len(args) > 3 and str(args[3] or "").strip() not in ("", "None", "null", "[]"):
+            raw_ts = args[3]
+            if isinstance(raw_ts, list):
+                timestamps = [float(x) for x in raw_ts]
+            else:
+                txt_ts = str(raw_ts).strip()
+                try:
+                    parsed = _json.loads(txt_ts)
+                    if isinstance(parsed, list):
+                        timestamps = [float(x) for x in parsed]
+                except Exception:
+                    timestamps = [float(x.strip()) for x in txt_ts.strip("[]").split(",") if x.strip()]
+        scene_thr = float(args[4]) if len(args) > 4 and str(args[4] or "").strip() not in ("", "None", "null") else 0.3
+        start_sec = float(args[5]) if len(args) > 5 and str(args[5] or "").strip() not in ("", "None", "null") else None
+        end_sec = float(args[6]) if len(args) > 6 and str(args[6] or "").strip() not in ("", "None", "null") else None
+        max_frames = int(float(args[7])) if len(args) > 7 and str(args[7] or "").strip() not in ("", "None", "null") else 12
+        width = int(float(args[8])) if len(args) > 8 and str(args[8] or "").strip() not in ("", "None", "null") else 960
+        cs_raw = str(args[9]).strip().lower() if len(args) > 9 and args[9] is not None and str(args[9]).strip() != "" else "true"
+        contact_sheet = cs_raw not in ("0", "false", "no")
+        out_dir = str(args[10]).strip() if len(args) > 10 and args[10] is not None else ""
+        return extract_video_frames(
+            path=path,
+            mode=mode,
+            interval_sec=interval_sec,
+            timestamps=timestamps,
+            scene_threshold=scene_thr,
+            start_sec=start_sec,
+            end_sec=end_sec,
+            max_frames=max_frames,
+            width=width,
+            contact_sheet=contact_sheet,
+            output_dir=out_dir,
+        )
+
+    # 14d. HTML -> PNG renderer (html, html_path, output_path, width, height, full_page, wait_ms)
+    def handle_render_html_to_image(self, args: List[str]) -> Dict[str, Any]:
+        from automation.html_renderer import render_html_to_image
+
+        html = str(args[0]) if len(args) > 0 and args[0] is not None else ""
+        html_path = str(args[1]).strip() if len(args) > 1 and args[1] is not None else ""
+        if html_path:
+            html_path = resolve_file_path(html_path)
+        output_path = str(args[2]).strip() if len(args) > 2 and args[2] is not None else ""
+        width = int(float(args[3])) if len(args) > 3 and str(args[3] or "").strip() not in ("", "None", "null") else 1280
+        height = int(float(args[4])) if len(args) > 4 and str(args[4] or "").strip() not in ("", "None", "null") else 720
+        fp_raw = str(args[5]).strip().lower() if len(args) > 5 and args[5] is not None and str(args[5]).strip() != "" else "true"
+        full_page = fp_raw not in ("0", "false", "no")
+        wait_ms = int(float(args[6])) if len(args) > 6 and str(args[6] or "").strip() not in ("", "None", "null") else 300
+        return render_html_to_image(
+            html=html,
+            html_path=html_path,
+            output_path=output_path,
+            width=width,
+            height=height,
+            full_page=full_page,
+            wait_ms=wait_ms,
+        )
+
+    # 14e. Read-only SQL query over large Excel/CSV files (path, sql, limit)
+    def handle_query_table(self, args: List[str]) -> Dict[str, Any]:
+        from automation.table_query import run_table_query
+
+        if not args or not str(args[0]).strip():
+            return {"status": "failed", "remarks": "Missing spreadsheet file path.", "result": None}
+        path = resolve_file_path(str(args[0]).strip())
+        sql = str(args[1]).strip() if len(args) > 1 and args[1] is not None else ""
+        limit = int(float(args[2])) if len(args) > 2 and str(args[2] or "").strip() not in ("", "None", "null") else 50
+        return run_table_query(file_path=path, sql=sql, limit=limit)
+
+    # 14f. Cross-platform full OS desktop screenshot (output_path)
+    def handle_capture_desktop_screenshot(self, args: List[str]) -> Dict[str, Any]:
+        import subprocess, sys, time
+        from core.platform_utils import resolve_tool_binary, subprocess_kwargs
+
+        cache_dir = Path.home() / ".sam" / "media_cache"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        out_arg = str(args[0]).strip() if len(args) > 0 and args[0] is not None else ""
+        out_path = Path(out_arg).expanduser().resolve() if out_arg else (cache_dir / f"desktop_{int(time.time() * 1000)}.png")
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+
+        engine = ""
+        errs: List[str] = []
+
+        # 1. Try mss (cross-platform, bundled in sam-server)
+        try:
+            import mss
+            import mss.tools
+
+            with mss.mss() as sct:
+                mon = sct.monitors[0]
+                shot = sct.grab(mon)
+                mss.tools.to_png(shot.rgb, shot.size, output=str(out_path))
+            if out_path.exists() and out_path.stat().st_size > 0:
+                engine = "mss"
+        except Exception as e:
+            errs.append(f"mss: {e}")
+
+        # 2. Platform CLI fallbacks
+        if not engine and sys.platform == "linux":
+            for cmd in (
+                ["gnome-screenshot", "-f", str(out_path)],
+                ["scrot", str(out_path)],
+                ["import", "-window", "root", str(out_path)],
+                ["grim", str(out_path)],
+            ):
+                b = resolve_tool_binary(cmd[0])
+                if not b:
+                    continue
+                try:
+                    subprocess.run([b, *cmd[1:]], capture_output=True, timeout=10, **subprocess_kwargs())
+                    if out_path.exists() and out_path.stat().st_size > 0:
+                        engine = cmd[0]
+                        break
+                except Exception as e:
+                    errs.append(f"{cmd[0]}: {e}")
+        elif not engine and sys.platform == "darwin":
+            try:
+                subprocess.run(["screencapture", "-x", str(out_path)], capture_output=True, timeout=10)
+                if out_path.exists() and out_path.stat().st_size > 0:
+                    engine = "screencapture"
+            except Exception as e:
+                errs.append(f"screencapture: {e}")
+        elif not engine and sys.platform == "win32":
+            ps_script = (
+                "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; "
+                "$b=[System.Windows.Forms.Screen]::PrimaryScreen.Bounds; "
+                "$bmp=New-Object System.Drawing.Bitmap $b.Width,$b.Height; "
+                "$g=[System.Drawing.Graphics]::FromImage($bmp); "
+                "$g.CopyFromScreen($b.Location,[System.Drawing.Point]::Empty,$b.Size); "
+                f"$bmp.Save('{str(out_path)}',[System.Drawing.Imaging.ImageFormat]::Png); "
+                "$g.Dispose(); $bmp.Dispose();"
+            )
+            try:
+                subprocess.run(["powershell", "-NoProfile", "-Command", ps_script], capture_output=True, timeout=12, **subprocess_kwargs())
+                if out_path.exists() and out_path.stat().st_size > 0:
+                    engine = "powershell"
+            except Exception as e:
+                errs.append(f"powershell: {e}")
+
+        if not engine or not out_path.exists():
+            return {"status": "failed", "remarks": "Desktop screenshot failed: " + "; ".join(errs or ["no capture backend"]), "result": None}
+
+        dims = {}
+        try:
+            from PIL import Image
+            with Image.open(out_path) as im:
+                dims = {"width": im.width, "height": im.height}
+        except Exception:
+            pass
+        return {
+            "status": "success",
+            "remarks": f"Captured desktop screenshot at '{out_path}' ({dims.get('width', '?')}x{dims.get('height', '?')}, engine={engine}).",
+            "result": {"file_path": str(out_path), "engine": engine, **dims},
+        }
 
     # 15. Web research ("content")
     def handle_web_research(self, args: List[str]) -> Dict[str, Any]:

@@ -115,6 +115,7 @@ export interface ChatMessage {
   modelThoughts?: string[]
   subagentTraces?: SubagentLiveTrace[]
   thinkingDuration?: number
+  isDelegatedRunning?: boolean
   isError?: boolean
   retryable?: boolean
   retryPrompt?: string

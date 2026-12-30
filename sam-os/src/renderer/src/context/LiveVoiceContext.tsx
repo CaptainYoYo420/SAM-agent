@@ -2,6 +2,16 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { AskUserPromptRequest, ImplementationPlan, LiveNotepadSnapshot, SubagentPreviewDraft } from '../types'
 import { useWakeWord, WakeWordState } from '../hooks/useWakeWord'
 
+export interface ActiveDelegationState {
+  taskId: string
+  chatId: string
+  task: string
+  status: 'running' | 'completed' | 'failed' | 'stopped'
+  latestStep: string
+  stepsCount: number
+  startedAt: number
+}
+
 export interface LiveToolActivity {
   name: string
   args: Record<string, any>
@@ -35,6 +45,7 @@ export interface LiveVoiceContextValue {
   volumeLevel: number
   listenAndNote: boolean
   activeTool: LiveToolActivity | null
+  activeDelegation: ActiveDelegationState | null
   caption: LiveCaption | null
   errorMessage: string | null
   activePlan: ImplementationPlan | null
@@ -102,6 +113,7 @@ export const LiveVoiceProvider: React.FC<{
   const [volumeLevel, setVolumeLevel] = useState(0)
   const [listenAndNote, setListenAndNote] = useState(false)
   const [activeTool, setActiveTool] = useState<LiveToolActivity | null>(null)
+  const [activeDelegation, setActiveDelegation] = useState<ActiveDelegationState | null>(null)
   const [caption, setCaption] = useState<LiveCaption | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [activePlan, setActivePlan] = useState<ImplementationPlan | null>(null)
@@ -315,6 +327,52 @@ export const LiveVoiceProvider: React.FC<{
               })
             } else if (evt.type === 'ask_user_resolved' && evt.request_id) {
               setPendingAskPrompts((prev) => prev.filter((p) => p.request_id !== evt.request_id))
+            } else if (evt.type === 'chat_delegation_started') {
+              const delState: ActiveDelegationState = {
+                taskId: String(evt.task_id || ''),
+                chatId: String(evt.chat_id || ''),
+                task: String(evt.task || 'Delegated task'),
+                status: 'running',
+                latestStep: 'Main SAM started working in Chat Mode...',
+                stepsCount: 0,
+                startedAt: Number(evt.timestamp_ms || Date.now()),
+              }
+              setActiveDelegation(delState)
+              broadcastState({ activeDelegation: delState })
+            } else if (evt.type === 'chat_delegation_step') {
+              const inner = evt.event || {}
+              const innerType = String(inner.type || '')
+              setActiveDelegation((prev) => {
+                if (!prev || (evt.task_id && prev.taskId && prev.taskId !== evt.task_id)) return prev
+                const next: ActiveDelegationState = { ...prev }
+                if (innerType === 'status') {
+                  const st = String(inner.data || inner.message || '').trim()
+                  if (st) next.latestStep = st
+                } else if (innerType === 'step') {
+                  next.stepsCount += 1
+                  const sObj = inner.step || inner
+                  const act = String(sObj.action || sObj.command || '').trim()
+                  if (act) next.latestStep = act
+                }
+                broadcastState({ activeDelegation: next })
+                return next
+              })
+            } else if (evt.type === 'chat_delegation_complete') {
+              setActiveDelegation((prev) => {
+                if (!prev) return null
+                const doneStatus = evt.status === 'failed' ? 'failed' : (evt.status === 'stopped' ? 'stopped' : 'completed')
+                const finished: ActiveDelegationState = {
+                  ...prev,
+                  status: doneStatus,
+                  latestStep: doneStatus === 'completed' ? 'Completed — see Chat Window.' : String(evt.final_text || doneStatus),
+                  stepsCount: Array.isArray(evt.steps) ? evt.steps.length : prev.stepsCount,
+                }
+                broadcastState({ activeDelegation: finished })
+                setTimeout(() => {
+                  setActiveDelegation((cur) => (cur?.taskId === finished.taskId && cur.status !== 'running' ? null : cur))
+                }, 4000)
+                return finished
+              })
             } else if (evt.type === 'webrtc_delegation_complete' && evt.note) {
               const dc = rtcDataChannelRef.current
               if (transportRef.current === 'webrtc' && dc && dc.readyState === 'open') {
@@ -870,18 +928,21 @@ export const LiveVoiceProvider: React.FC<{
               callResult = String(data.result || 'Completed')
               const uiSummary = String(data.remarks || callResult).slice(0, 500)
               callIdOut = String(data.id || tc.id)
+              const isDelegated = data.status === 'delegated'
               const finished: LiveToolActivity = {
                 name: tc.name,
                 args: {},
-                status: data.status === 'success' ? 'success' : 'failed',
+                status: isDelegated ? 'running' : (data.status === 'success' ? 'success' : 'failed'),
                 result: uiSummary,
               }
               turnToolsRef.current.push(finished)
               setActiveTool(finished)
               broadcastState({ activeTool: finished })
-              setTimeout(() => {
-                setActiveTool((cur) => (cur?.name === finished.name && cur.status !== 'running' ? null : cur))
-              }, 2600)
+              if (!isDelegated) {
+                setTimeout(() => {
+                  setActiveTool((cur) => (cur?.name === finished.name && cur.status !== 'running' ? null : cur))
+                }, 2600)
+              }
             } catch (toolErr: any) {
               callResult = `Error executing ${tc.name}: ${toolErr?.message || toolErr}`
               const failed: LiveToolActivity = {
@@ -1358,18 +1419,21 @@ export const LiveVoiceProvider: React.FC<{
               setActiveTool(toolObj)
               broadcastState({ activeTool: toolObj })
             } else if (msgType === 'tool_end') {
+              const isDelegated = msg.status === 'delegated'
               const finished: LiveToolActivity = {
                 name: String(msg.name || 'tool'),
                 args: {},
-                status: msg.status === 'success' ? 'success' : 'failed',
+                status: isDelegated ? 'running' : (msg.status === 'success' ? 'success' : 'failed'),
                 result: String(msg.result || ''),
               }
               turnToolsRef.current.push(finished)
               setActiveTool(finished)
               broadcastState({ activeTool: finished })
-              setTimeout(() => {
-                setActiveTool((cur) => (cur?.name === finished.name && cur.status !== 'running' ? null : cur))
-              }, 2600)
+              if (!isDelegated) {
+                setTimeout(() => {
+                  setActiveTool((cur) => (cur?.name === finished.name && cur.status !== 'running' ? null : cur))
+                }, 2600)
+              }
             } else if (msgType === 'turn_complete') {
               const u = String(msg.user_text || turnUserTextRef.current).trim()
               const m = String(msg.model_text || turnModelTextRef.current).trim()
@@ -1541,8 +1605,14 @@ export const LiveVoiceProvider: React.FC<{
           } catch {}
         }
       }, 2000)
-    } catch {
+    } catch (err: any) {
       setVisionEnabled(false)
+      const msg = `Screen vision unavailable: ${err?.message || 'permission denied or no capture source found'}`
+      setErrorMessage(msg)
+      broadcastState({ visionEnabled: false, errorMessage: msg })
+      setTimeout(() => {
+        setErrorMessage((cur) => (cur === msg ? null : cur))
+      }, 4500)
     }
   }, [broadcastState, stopVisionCapture])
 
@@ -1682,6 +1752,7 @@ export const LiveVoiceProvider: React.FC<{
         if (typeof msg.chromeVisionEnabled === 'boolean') setChromeVisionEnabled(msg.chromeVisionEnabled)
         if (typeof msg.listenAndNote === 'boolean') setListenAndNote(msg.listenAndNote)
         if ('activeTool' in msg) setActiveTool(msg.activeTool)
+        if ('activeDelegation' in msg) setActiveDelegation(msg.activeDelegation)
         if (msg.caption) setCaption(msg.caption)
         if ('errorMessage' in msg) setErrorMessage(msg.errorMessage)
       } else if (msg.kind === 'cmd' && isSessionOwnerRef.current) {
@@ -1780,6 +1851,7 @@ export const LiveVoiceProvider: React.FC<{
       volumeLevel,
       listenAndNote,
       activeTool,
+      activeDelegation,
       caption,
       errorMessage,
       activePlan,
@@ -1824,6 +1896,7 @@ export const LiveVoiceProvider: React.FC<{
       volumeLevel,
       listenAndNote,
       activeTool,
+      activeDelegation,
       caption,
       errorMessage,
       activePlan,

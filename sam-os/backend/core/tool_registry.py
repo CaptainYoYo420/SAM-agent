@@ -28,14 +28,25 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
     {
         "name": "read_file",
         "group": "core",
-        "description": "Read a line-numbered slice from a file (default lines 1-200) or pass outline=true for symbol headings. Never read huge files blindly.",
+        "description": "Read a line-numbered slice from text files (default 1-200), page ranges from PDFs (with scanned-page OCR flag), or a compact schema card from Excel/CSV files (use query_table for SQL queries over all rows). Pass outline=true for symbol headings / PDF TOC.",
         "parameters": _schema_obj({
             "path": {"type": "string", "description": "File path to read."},
-            "start_line": {"type": "integer", "description": "1-based start line number."},
-            "end_line": {"type": "integer", "description": "1-based end line number (max 300 lines per call)."},
-            "outline": {"type": "boolean", "description": "If true, return only function/class/section outline with line numbers."},
+            "start_line": {"type": "integer", "description": "1-based start line (text) or start page (PDF)."},
+            "end_line": {"type": "integer", "description": "1-based end line (text, max 300) or end page (PDF)."},
+            "outline": {"type": "boolean", "description": "If true, return only function/class/section outline or PDF TOC."},
         }, ["path"]),
         "arg_order": ["path", "start_line", "end_line", "outline"],
+    },
+    {
+        "name": "query_table",
+        "group": "core",
+        "description": "Run fast read-only SQL (SELECT / GROUP BY / SUM / COUNT / WHERE / ORDER BY) over large Excel (.xlsx/.xlsm) or CSV/TSV files via cached SQLite without dumping thousands of rows into context.",
+        "parameters": _schema_obj({
+            "path": {"type": "string", "description": "Path to .xlsx, .xlsm, .csv, or .tsv file."},
+            "sql": {"type": "string", "description": "Read-only SQL query. Table alias `data` points to the first sheet; omit to inspect schema."},
+            "limit": {"type": "integer", "description": "Max rows to return (default 50, max 200)."},
+        }, ["path"]),
+        "arg_order": ["path", "sql", "limit"],
     },
     {
         "name": "write_code",
@@ -815,9 +826,18 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
 
     # --- MEDIA TOOLS ---
     {
+        "name": "capture_desktop_screenshot",
+        "group": "desktop",
+        "description": "Capture a full OS desktop screenshot PNG cross-platform (Linux/Windows/macOS) into ~/.sam/media_cache/ so SAM can visually inspect the current desktop view.",
+        "parameters": _schema_obj({
+            "output_path": {"type": "string", "description": "Optional output PNG path."},
+        }),
+        "arg_order": ["output_path"],
+    },
+    {
         "name": "view_image",
         "group": "media",
-        "description": "Attach and inspect an image file directly in the current turn on a native vision model (unloads to [viewed] next turn).",
+        "description": "Attach and inspect a small image file directly in the current turn on a native vision model (unloads to [viewed] next turn). For permanent saved notes or OCR, use inspect_media_notes.",
         "parameters": _schema_obj({
             "path": {"type": "string", "description": "Local path to the image file."},
             "query": {"type": "string", "description": "Optional specific inspection focus."},
@@ -827,7 +847,7 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
     {
         "name": "view_video",
         "group": "media",
-        "description": "Attach and inspect a video file directly in the current turn on a native video model (unloads to [viewed] next turn).",
+        "description": "Analyze a video via isolated FFmpeg-proxy inspector (no raw blob bloat or 1-turn memory loss) and return permanent timestamped notes.",
         "parameters": _schema_obj({
             "path": {"type": "string", "description": "Local path to the video file."},
             "query": {"type": "string", "description": "Optional specific inspection focus."},
@@ -837,12 +857,61 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
     {
         "name": "listen_file",
         "group": "media",
-        "description": "Attach and listen to an audio file directly in the current turn on a native audio model (unloads to [viewed] next turn).",
+        "description": "Transcribe and summarize an audio file via isolated native audio inspector and return permanent notes.",
         "parameters": _schema_obj({
             "path": {"type": "string", "description": "Local path to the audio file."},
             "query": {"type": "string", "description": "Optional specific listening/transcription focus."},
         }, ["path"]),
         "arg_order": ["path", "query"],
+    },
+    {
+        "name": "inspect_media_notes",
+        "group": "media",
+        "description": "Send an image, FFmpeg-compressed video (or time window), or audio file with your specific context to an isolated multimodal model, save permanent structured Markdown notes in ~/sam_workspace/media_notes/ (optionally pin to Live Notepad), and return the notes into context.",
+        "parameters": _schema_obj({
+            "path": {"type": "string", "description": "Local image, video, or audio file path."},
+            "context_prompt": {"type": "string", "description": "What to analyze, transcribe, OCR, or remember."},
+            "detail_level": {"type": "string", "enum": ["skim", "balanced", "detailed"], "description": "Compression/resolution tier (default 'balanced')."},
+            "start_sec": {"type": "number", "description": "Optional video start timestamp in seconds."},
+            "end_sec": {"type": "number", "description": "Optional video end timestamp in seconds."},
+            "save_notes_path": {"type": "string", "description": "Optional custom .md output path."},
+            "pin_to_notepad": {"type": "boolean", "description": "Set true to also append notes to Live Notepad."},
+        }, ["path"]),
+        "arg_order": ["path", "context_prompt", "detail_level", "start_sec", "end_sec", "save_notes_path", "pin_to_notepad"],
+    },
+    {
+        "name": "extract_video_frames",
+        "group": "media",
+        "description": "Extract still image slices from a video using bundled ffmpeg (`scene_change`, `interval`, or `timestamps` mode) and optionally stitch them into 1 labeled contact-sheet grid PNG with MM:SS badges.",
+        "parameters": _schema_obj({
+            "path": {"type": "string", "description": "Local video file path."},
+            "mode": {"type": "string", "enum": ["scene_change", "interval", "timestamps"]},
+            "interval_sec": {"type": "number", "description": "Seconds between frames in 'interval' mode (default 5)."},
+            "timestamps": {"type": "array", "items": {"type": "number"}, "description": "Exact timestamps in seconds for 'timestamps' mode."},
+            "scene_threshold": {"type": "number", "description": "Scene change sensitivity 0.05-0.95 (default 0.3)."},
+            "start_sec": {"type": "number"},
+            "end_sec": {"type": "number"},
+            "max_frames": {"type": "integer", "description": "Max frames to extract (default 12, cap 60)."},
+            "width": {"type": "integer", "description": "Max frame width in px (default 960)."},
+            "contact_sheet": {"type": "boolean", "description": "Stitch frames into 1 labeled grid PNG (default true)."},
+            "output_dir": {"type": "string"},
+        }, ["path"]),
+        "arg_order": ["path", "mode", "interval_sec", "timestamps", "scene_threshold", "start_sec", "end_sec", "max_frames", "width", "contact_sheet", "output_dir"],
+    },
+    {
+        "name": "render_html_to_image",
+        "group": "media",
+        "description": "Convert raw HTML code or a local .html file into a crisp PNG screenshot (via Playwright or headless Chrome) so SAM can visually inspect designs, charts, invoices, or dashboards.",
+        "parameters": _schema_obj({
+            "html": {"type": "string", "description": "Raw HTML string to render (omit if passing html_path)."},
+            "html_path": {"type": "string", "description": "Local .html file path to render."},
+            "output_path": {"type": "string", "description": "Optional output PNG path (defaults to ~/sam_workspace/media/)."},
+            "width": {"type": "integer", "description": "Viewport width px (default 1280)."},
+            "height": {"type": "integer", "description": "Viewport height px (default 720)."},
+            "full_page": {"type": "boolean", "description": "Capture full scrollable page (default true)."},
+            "wait_ms": {"type": "integer", "description": "Extra settle time in ms (default 300)."},
+        }),
+        "arg_order": ["html", "html_path", "output_path", "width", "height", "full_page", "wait_ms"],
     },
     {
         "name": "grab_page_media",

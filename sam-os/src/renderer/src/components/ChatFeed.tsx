@@ -51,8 +51,19 @@ const ARTIFACT_EXT_RE =
 function extractArtifactPaths(text: string, steps?: ExecutionStep[]): string[] {
   const found = new Set<string>()
   const addIfArtifact = (raw: string) => {
-    const clean = (raw || '').trim().replace(/^file:\/\//i, '').replace(/[),.;:`'"]+$/, '')
-    if (clean.startsWith('/') && ARTIFACT_EXT_RE.test(clean)) {
+    let clean = (raw || '').trim()
+    if (/^file:\/\/\/[A-Za-z]:/i.test(clean)) {
+      clean = clean.slice(8)
+    } else if (clean.startsWith('file://localhost/')) {
+      clean = clean.slice(16)
+    } else if (/^file:\/\//i.test(clean)) {
+      clean = clean.slice(7)
+    }
+    try {
+      clean = decodeURIComponent(clean)
+    } catch {}
+    clean = clean.replace(/[),.;:`'"]+$/, '')
+    if ((clean.startsWith('/') || /^[A-Za-z]:[\\/]/.test(clean)) && ARTIFACT_EXT_RE.test(clean)) {
       found.add(clean)
     }
   }
@@ -63,8 +74,8 @@ function extractArtifactPaths(text: string, steps?: ExecutionStep[]): string[] {
     if (m[1]) addIfArtifact(m[1])
   }
 
-  const barePathRegex = /(?:^|[\s"'(`])((?:file:\/\/)?\/[^\s"'`),;:`]+\.[a-zA-Z0-9]{2,5})/gi
-  while ((m = barePathRegex.exec(text || '')) !== null) {
+  const barePattern = /(?:^|[\s"'(`])((?:file:\/\/)?(?:\/|[A-Za-z]:[\\/])[^\s"'`),;:`]+\.[a-zA-Z0-9]{2,5})/gi
+  while ((m = barePattern.exec(text || '')) !== null) {
     if (m[1]) addIfArtifact(m[1])
   }
 
@@ -72,8 +83,10 @@ function extractArtifactPaths(text: string, steps?: ExecutionStep[]): string[] {
     for (const s of steps) {
       const stepAny = s as any
       const txtBlob = `${stepAny.result || ''} ${stepAny.remarks || ''} ${stepAny.output || ''} ${stepAny.command || ''}`
-      while ((m = barePathRegex.exec(txtBlob)) !== null) {
-        if (m[1]) addIfArtifact(m[1])
+      const stepRe = /(?:^|[\s"'(`])((?:file:\/\/)?(?:\/|[A-Za-z]:[\\/])[^\s"'`),;:`]+\.[a-zA-Z0-9]{2,5})/gi
+      let sm: RegExpExecArray | null
+      while ((sm = stepRe.exec(txtBlob)) !== null) {
+        if (sm[1]) addIfArtifact(sm[1])
       }
     }
   }
@@ -188,8 +201,13 @@ const ChatFeed: React.FC<ChatFeedProps> = ({
                   >
                     <div className={`font-bold text-sm flex items-center justify-between gap-2 ${isDark ? 'text-cyan-300' : 'text-[#0e7490]'}`}>
                       <div className="flex items-center gap-2 min-w-0">
-                        <ThinkingLogo isThinking={false} size={18} />
+                        <ThinkingLogo isThinking={Boolean(msg.isDelegatedRunning)} size={18} />
                         <span>SAM</span>
+                        {msg.isDelegatedRunning && (
+                          <span className="text-[0.625rem] font-mono font-semibold px-1.5 py-0.5 rounded border bg-cyan-500/15 border-cyan-400/40 text-cyan-300 animate-pulse">
+                            Running (Live handoff)
+                          </span>
+                        )}
                         {msg.activeModelUsed && (
                           <span
                             className={`text-[0.625rem] font-mono font-normal px-1.5 py-0.5 rounded border truncate ${
@@ -227,6 +245,7 @@ const ChatFeed: React.FC<ChatFeedProps> = ({
                     </div>
 
                     {(hasSteps ||
+                      msg.isDelegatedRunning ||
                       (msg.statusHistory && msg.statusHistory.length > 0) ||
                       (msg.modelThoughts && msg.modelThoughts.length > 0) ||
                       (msg.subagentTraces && msg.subagentTraces.length > 0) ||
@@ -237,7 +256,7 @@ const ChatFeed: React.FC<ChatFeedProps> = ({
                         modelThoughts={msg.modelThoughts || []}
                         subagentTraces={msg.subagentTraces || []}
                         totalDuration={msg.thinkingDuration}
-                        isDefaultExpanded={false}
+                        isDefaultExpanded={Boolean(msg.isDelegatedRunning)}
                         variant={isDark ? 'dark' : 'light'}
                       />
                     )}

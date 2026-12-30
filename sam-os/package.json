@@ -62,6 +62,13 @@
         ]
       },
       {
+        "from": "resources/bin",
+        "to": "bin",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
         "from": "resources/icon.png",
         "to": "icon.png"
       },
@@ -130,6 +137,7 @@
   "dependencies": {
     "@xyflow/react": "^13.0.3",
     "lucide-react": "^0.460.0",
+    "pdfjs-dist": "^6.5.438",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-markdown": "^10.1.0",

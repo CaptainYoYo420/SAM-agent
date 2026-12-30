@@ -656,16 +656,29 @@ class Orchestrator:
                 collapse_hot_media_messages(session_messages)
 
                 def _run_tool_sync(t_n: str, a_l: list[str], d_c: str) -> dict[str, Any]:
-                    if t_n in ("view_image", "view_video", "listen_file"):
+                    if t_n == "view_image":
                         from automation.media_inspector import prepare_direct_media_result, resolve_media_args
-                        mtype = "image" if t_n == "view_image" else ("video" if t_n == "view_video" else "audio")
                         fpath, mq = resolve_media_args(a_l)
                         return prepare_direct_media_result(
                             path=fpath,
                             query=mq,
-                            media_type=mtype,
+                            media_type="image",
                             active_provider=self._gemini.provider,
                             active_model=self._gemini.model,
+                        )
+                    if t_n in ("view_video", "listen_file"):
+                        # Route heavy video/audio through isolated FFmpeg-proxy inspector returning permanent notes
+                        # so raw 20-30MB blobs never bloat the tool loop or vanish after 1 turn!
+                        from automation.media_inspector import analyze_media_native, resolve_media_args, run_sync_media_coro
+                        mtype = "video" if t_n == "view_video" else "audio"
+                        fpath, mq = resolve_media_args(a_l)
+                        return run_sync_media_coro(
+                            analyze_media_native(
+                                path=fpath,
+                                query=mq,
+                                media_type=mtype,
+                                cancel_check=lambda: bool(self.stop_requested),
+                            )
                         )
                     if t_n == "ask_user":
                         from core.ask_user_manager import reset_ask_user_context, set_ask_user_context

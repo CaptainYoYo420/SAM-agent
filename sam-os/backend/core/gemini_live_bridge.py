@@ -327,6 +327,27 @@ def build_live_tool_declarations() -> list[types.Tool]:
         )
     )
 
+    # Include on-demand OS desktop visual inspection for Live Voice (WebSocket + WebRTC)
+    funcs.append(
+        types.FunctionDeclaration(
+            name="look_at_desktop",
+            description=(
+                "Capture Dev's current OS desktop screen right now and inspect what is visibly open "
+                "(apps, windows, spreadsheets, errors, text). Use whenever Dev asks what is on screen "
+                "or before acting on an app you cannot see directly."
+            ),
+            parameters=types.Schema(
+                type="OBJECT",
+                properties={
+                    "question": types.Schema(
+                        type="STRING",
+                        description="Optional specific question about what to look for on screen.",
+                    ),
+                },
+            ),
+        )
+    )
+
     # Include multi-step toolscript shorthand for chained quick control execution in voice mode
     funcs.append(
         types.FunctionDeclaration(
@@ -1099,6 +1120,9 @@ class GeminiLiveBridge:
 
         loop = asyncio.get_running_loop()
 
+        if tool_name == "look_at_desktop":
+            return await self._handle_look_at_desktop(str(args_dict.get("question") or "").strip())
+
         if tool_name == "delegate_to_main_sam":
             return await self._handle_delegate_to_main_sam(
                 task=str(args_dict.get("task") or ""),
@@ -1140,6 +1164,54 @@ class GeminiLiveBridge:
         except Exception as e:
             logger.error("Error executing live tool '%s': %s", tool_name, e)
             return {"status": "failed", "remarks": f"Error executing {tool_name}: {str(e)}"}
+
+    async def _handle_look_at_desktop(self, question: str = "") -> dict[str, Any]:
+        """Capture current OS desktop screenshot, push live frame if WS connected, and return visual summary."""
+        executor = get_global_command_executor()
+        shot_res = await asyncio.to_thread(executor.execute_parsed_command, "capture_desktop_screenshot", [], "capture_desktop_screenshot []")
+        if shot_res.get("status") != "success":
+            return shot_res
+        img_path = str((shot_res.get("result") or {}).get("file_path") or "").strip()
+        if not img_path or not os.path.isfile(img_path):
+            return {"status": "failed", "remarks": "Desktop screenshot file missing."}
+
+        # Push JPEG frame straight into active Gemini Live WebSocket session when available
+        session = self._active_session
+        if session is not None:
+            try:
+                from PIL import Image
+                import io
+                with Image.open(img_path) as im:
+                    rgb = im.convert("RGB")
+                    rgb.thumbnail((1280, 720))
+                    buf = io.BytesIO()
+                    rgb.save(buf, format="JPEG", quality=75)
+                    jpg_bytes = buf.getvalue()
+                await session.send_realtime_input(media=types.Blob(data=jpg_bytes, mime_type="image/jpeg"))
+            except Exception as push_err:
+                logger.debug("Live WS desktop frame push skipped: %s", push_err)
+
+        # Also analyze via isolated vision inspector so BOTH WebRTC & WebSocket get exact grounded text!
+        try:
+            from automation.media_inspector import analyze_media_native
+            prompt = question or (
+                "Briefly and accurately describe what is currently visible on the user's desktop screen: "
+                "active application/window title, main visible content, buttons/fields, and any errors or dialogs."
+            )
+            insp = await analyze_media_native(path=img_path, query=prompt, media_type="image", detail_level="balanced")
+            if insp.get("status") == "success":
+                return {
+                    "status": "success",
+                    "remarks": f"Desktop view captured ({img_path}).",
+                    "result": {
+                        "file_path": img_path,
+                        "description": str((insp.get("result") or {}).get("summary") or ""),
+                    },
+                }
+        except Exception as insp_err:
+            logger.debug("Desktop screenshot inspection fallback: %s", insp_err)
+
+        return shot_res
 
     async def _handle_delegate_to_main_sam(self, task: str, context_notes: str = "") -> dict[str, Any]:
         raw_task = (task or "").strip()

@@ -186,11 +186,18 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
               if (isLocalPath && href) {
                 e.preventDefault()
                 let cleanPath = href.trim()
-                if (cleanPath.startsWith('file://')) {
+                if (/^file:\/\/\/[A-Za-z]:/i.test(cleanPath)) {
+                  cleanPath = cleanPath.slice(8)
+                } else if (cleanPath.startsWith('file://localhost/')) {
+                  cleanPath = cleanPath.slice(16)
+                } else if (/^file:\/\//i.test(cleanPath)) {
                   cleanPath = cleanPath.slice(7)
                 }
+                try {
+                  cleanPath = decodeURIComponent(cleanPath)
+                } catch {}
                 if (
-                  /\.(pdf|xlsx|xls|csv|docx|pptx|mp4|webm|mov|mp3|wav|ogg|png|jpe?g|webp|svg|html?|py|tsx?|jsx?|json|md|txt)$/i.test(
+                  /\.(pdf|xlsx|xlsm|xls|csv|docx|pptx|mp4|webm|mov|mp3|wav|ogg|png|jpe?g|webp|svg|html?|py|tsx?|jsx?|json|md|txt)$/i.test(
                     cleanPath
                   )
                 ) {
@@ -220,6 +227,34 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
             const isMultiline = rawCode.includes('\n') || (codeClass && codeClass.startsWith('language-'))
 
             if (inline || !isMultiline) {
+              const inlineTxt = rawCode.trim()
+              const isInlineArtifactPath =
+                (inlineTxt.startsWith('/') || /^file:\/\//i.test(inlineTxt) || /^[A-Za-z]:[\\/]/.test(inlineTxt)) &&
+                /\.(pdf|xlsx|xlsm|xls|csv|docx|pptx|mp4|webm|mov|mp3|wav|ogg|png|jpe?g|webp|svg|html?|py|tsx?|jsx?|json|md|txt)$/i.test(inlineTxt)
+              if (isInlineArtifactPath) {
+                const openInline = () => {
+                  let cleanP = inlineTxt
+                  if (/^file:\/\/\/[A-Za-z]:/i.test(cleanP)) cleanP = cleanP.slice(8)
+                  else if (cleanP.startsWith('file://localhost/')) cleanP = cleanP.slice(16)
+                  else if (/^file:\/\//i.test(cleanP)) cleanP = cleanP.slice(7)
+                  try { cleanP = decodeURIComponent(cleanP) } catch {}
+                  window.dispatchEvent(new CustomEvent('sam:open-artifact', { detail: { path: cleanP } }))
+                }
+                return (
+                  <button
+                    type="button"
+                    onClick={openInline}
+                    title={`Open ${inlineTxt} in SAM Preview Panel`}
+                    className={`font-mono text-[11px] px-1.5 py-0.5 rounded border font-semibold underline decoration-dotted cursor-pointer ${
+                      isDark
+                        ? 'bg-cyan-950/60 text-cyan-300 border-cyan-500/40 hover:bg-cyan-900/60'
+                        : 'bg-cyan-50 text-[#0e7490] border-cyan-200 hover:bg-cyan-100'
+                    }`}
+                  >
+                    {children}
+                  </button>
+                )
+              }
               return (
                 <code
                   className={`font-mono text-[11px] px-1.5 py-0.5 rounded border font-semibold ${
@@ -237,6 +272,24 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
             const langMatch = /language-(\w+)/.exec(codeClass || '')
             const language = langMatch ? langMatch[1] : 'code'
             const codeId = `code-${rawCode.slice(0, 16)}-${rawCode.length}`
+            const isHtmlSnippet =
+              language.toLowerCase() === 'html' ||
+              language.toLowerCase() === 'htm' ||
+              /^\s*(?:<!doctype\s+html|<html[\s>])/i.test(rawCode)
+
+            const handlePreviewHtml = async () => {
+              try {
+                const resp = await fetch('http://127.0.0.1:8765/workspace/preview-inline', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({ html: rawCode, name: `html_snippet_${rawCode.length}.html` }),
+                })
+                const j = await resp.json()
+                if (resp.ok && j?.path) {
+                  window.dispatchEvent(new CustomEvent('sam:open-artifact', { detail: { path: j.path } }))
+                }
+              } catch {}
+            }
 
             return (
               <div className="my-2.5 rounded-lg overflow-hidden border border-slate-700/80 bg-slate-900 shadow-xs">
@@ -245,11 +298,22 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                     <Terminal size={11} />
                     <span>{language}</span>
                   </span>
-                  <button
-                    onClick={() => handleCopy(rawCode, codeId)}
-                    className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-slate-200 transition cursor-pointer text-[10px]"
-                    title="Copy code"
-                  >
+                  <div className="flex items-center gap-1.5">
+                    {isHtmlSnippet && (
+                      <button
+                        type="button"
+                        onClick={handlePreviewHtml}
+                        className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#0e7490] hover:bg-[#06b6d4] text-white transition cursor-pointer text-[10px] font-semibold"
+                        title="Render HTML in SAM Preview Panel"
+                      >
+                        <span>Preview</span>
+                      </button>
+                    )}
+                    <button
+                      onClick={() => handleCopy(rawCode, codeId)}
+                      className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-700 hover:bg-slate-600 text-slate-200 transition cursor-pointer text-[10px]"
+                      title="Copy code"
+                    >
                     {copiedCodeId === codeId ? (
                       <>
                         <Check size={11} className="text-emerald-400" />
@@ -261,7 +325,8 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = ({
                         <span>Copy</span>
                       </>
                     )}
-                  </button>
+                    </button>
+                  </div>
                 </div>
                 <pre className="p-3 overflow-x-auto text-xs leading-relaxed text-slate-100 font-mono">
                   <code>{children}</code>

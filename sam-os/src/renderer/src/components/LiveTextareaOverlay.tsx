@@ -40,6 +40,7 @@ export const LiveTextareaOverlay: React.FC<LiveTextareaOverlayProps> = ({
     volumeLevel,
     listenAndNote,
     activeTool,
+    activeDelegation,
     caption,
     errorMessage,
     activeNotepad,
@@ -272,6 +273,31 @@ export const LiveTextareaOverlay: React.FC<LiveTextareaOverlayProps> = ({
             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/15 border border-amber-400/40 text-amber-200 text-[0.6875rem] font-mono">
               <Terminal size={10} className="animate-spin" />
               <span>{activeTool.name}</span>
+            </span>
+          )}
+
+          {activeDelegation && (
+            <span
+              className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md border text-[0.6875rem] font-mono max-w-[300px] truncate ${
+                activeDelegation.status === 'running'
+                  ? 'bg-cyan-500/20 border-cyan-400/50 text-cyan-200'
+                  : activeDelegation.status === 'failed'
+                  ? 'bg-rose-500/20 border-rose-400/40 text-rose-200'
+                  : 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
+              }`}
+              title={`${activeDelegation.task} — ${activeDelegation.latestStep}`}
+            >
+              <RotateCcw
+                size={10}
+                className={activeDelegation.status === 'running' ? 'animate-spin flex-shrink-0' : 'flex-shrink-0'}
+              />
+              <span className="truncate">
+                {activeDelegation.status === 'running'
+                  ? `Main SAM (${activeDelegation.stepsCount} steps): ${activeDelegation.latestStep}`
+                  : activeDelegation.status === 'completed'
+                  ? 'Main SAM finished'
+                  : `Main SAM ${activeDelegation.status}`}
+              </span>
             </span>
           )}
         </div>

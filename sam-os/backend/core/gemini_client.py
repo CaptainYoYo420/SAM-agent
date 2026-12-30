@@ -1346,32 +1346,36 @@ class GeminiClient:
                         if isinstance(att, dict) and att.get("path")
                     ]
                     media_parts: list[types.Part] = []
+                    has_av_media = False
                     for att in media_atts:
                         fpath = str(att["path"])
                         mime_t = str(att.get("mime_type") or "application/octet-stream")
+                        mtype_att = str(att.get("media_type") or "").lower()
                         sz = int(att.get("size_bytes") or (os.path.getsize(fpath) if os.path.exists(fpath) else 0))
                         if os.path.exists(fpath):
-                            if sz <= 20 * 1024 * 1024:
+                            if mtype_att in ("video", "audio"):
+                                has_av_media = True
+                            if sz <= 12 * 1024 * 1024 and mtype_att != "video":
+                                with open(fpath, "rb") as mf:
+                                    media_parts.append(types.Part.from_bytes(data=mf.read(), mime_type=mime_t))
+                            elif sz <= 10 * 1024 * 1024:
                                 with open(fpath, "rb") as mf:
                                     media_parts.append(types.Part.from_bytes(data=mf.read(), mime_type=mime_t))
                             else:
-                                up_file = await asyncio.to_thread(client.files.upload, file=fpath)
-                                uploaded_temp_files.append(up_file)
-                                waited = 0.0
-                                while getattr(getattr(up_file, "state", None), "name", "") == "PROCESSING" and waited < 180.0:
-                                    await asyncio.sleep(1.5)
-                                    waited += 1.5
-                                    up_file = await asyncio.to_thread(client.files.get, name=up_file.name)
-                                if getattr(getattr(up_file, "state", None), "name", "") == "FAILED":
+                                from automation.media_inspector import _get_or_upload_gemini_file, _make_media_genai_client
+                                media_cli = _make_media_genai_client(eff_key)
+                                try:
+                                    up_file = await _get_or_upload_gemini_file(media_cli, fpath, eff_key)
+                                    media_parts.append(up_file)
+                                except Exception as up_err:
                                     return {
                                         "text": "",
                                         "tool_calls": [],
                                         "raw_content": None,
                                         "provider": "gemini",
                                         "model": eff_model,
-                                        "error": f"⚠️ Gemini media upload processing failed for {att.get('file_name', fpath)}.",
+                                        "error": f"⚠️ Gemini media upload failed for {att.get('file_name', fpath)}: {up_err}",
                                     }
-                                media_parts.append(up_file)
                             q_hint = str(att.get("query") or "").strip()
                             cap = f"[Direct Media Attached: {att.get('file_name', os.path.basename(fpath))} ({att.get('media_type', 'media')}, {mime_t})]"
                             if q_hint:
@@ -1491,7 +1495,14 @@ class GeminiClient:
                 text_parts.append(str(response.text))
 
             final_text = "\n".join(text_parts).strip()
-            if not final_text and not tool_calls and ("MALFORMED" in finish_reason_str.upper() or gemini_tools):
+            has_any_av = any(
+                str(att.get("media_type") or "").lower() in ("video", "audio")
+                for m in messages
+                if isinstance(m, dict)
+                for att in (m.get("media_attachments") or [])
+                if isinstance(att, dict)
+            )
+            if not has_any_av and not final_text and not tool_calls and ("MALFORMED" in finish_reason_str.upper() or gemini_tools):
                 try:
                     retry_contents = list(contents) + [
                         types.Content(
