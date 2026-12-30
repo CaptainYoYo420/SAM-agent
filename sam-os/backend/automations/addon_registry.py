@@ -7,6 +7,7 @@ import importlib.util
 import inspect
 import logging
 import shutil
+import sys
 import threading
 import time
 from pathlib import Path
@@ -16,8 +17,27 @@ from automations.store import get_automations_dir
 
 logger = logging.getLogger("automations.addons")
 
-BUILTIN_NODES_SRC_DIR = Path(__file__).resolve().parent / "builtin_nodes"
-BUILTIN_TOOLS_SRC_DIR = Path(__file__).resolve().parent / "builtin_tools"
+def _resolve_builtin_seed_dir(subpath: str) -> Path:
+    candidates = [
+        Path(__file__).resolve().parent / subpath,
+    ]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(Path(meipass) / "automations" / subpath)
+    exe_dir = Path(sys.executable).resolve().parent
+    candidates.extend([
+        exe_dir / "automations" / subpath,
+        exe_dir / "_internal" / "automations" / subpath,
+        exe_dir.parent / "automations" / subpath,
+    ])
+    for cand in candidates:
+        if cand.is_dir() and any(cand.glob("*.py")):
+            return cand
+    return candidates[0]
+
+
+BUILTIN_NODES_SRC_DIR = _resolve_builtin_seed_dir("builtin_nodes")
+BUILTIN_TOOLS_SRC_DIR = _resolve_builtin_seed_dir("builtin_tools")
 
 _NO_SUBCOMMAND_BINARIES = {
     "ffmpeg",

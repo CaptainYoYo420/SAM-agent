@@ -13,6 +13,7 @@
     "pack:backend": "node -e \"const{spawnSync}=require('child_process'),fs=require('fs'),p=process.platform==='win32'?(fs.existsSync('backend/venv/Scripts/python.exe')?'backend/venv/Scripts/python.exe':'python'):(fs.existsSync('backend/venv/bin/python3')?'backend/venv/bin/python3':'python3');process.exit(spawnSync(p,['scripts/build_backend.py'],{stdio:'inherit'}).status??1)\"",
     "dist:linux": "npm run build && npm run pack:backend && electron-builder --linux deb AppImage",
     "dist:win": "npm run build && npm run pack:backend && electron-builder --win nsis portable",
+    "dist:mac": "npm run build && npm run pack:backend && electron-builder --mac dmg zip",
     "dist:dir": "npm run build && npm run pack:backend && electron-builder --dir"
   },
   "build": {
@@ -132,6 +133,27 @@
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64",
+            "x64"
+          ]
+        }
+      ],
+      "category": "public.app-category.utilities",
+      "icon": "resources/icon.png",
+      "identity": null
     }
   },
   "dependencies": {

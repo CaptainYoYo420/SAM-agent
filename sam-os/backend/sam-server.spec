@@ -103,6 +103,15 @@ for pkg in THIRD_PARTY_SUBMODULE_PACKAGES:
 
 datas = []
 binaries = []
+
+# Bundle raw built-in automation node & tool .py files so AddonRegistry.ensure_seeded()
+# populates every built-in tool on fresh installs (Linux, Windows, macOS).
+for rel_dir in ("automations/builtin_nodes", "automations/builtin_tools"):
+    src_dir = BACKEND_DIR / rel_dir
+    if src_dir.is_dir():
+        for py_file in sorted(src_dir.glob("*.py")):
+            datas.append((str(py_file), rel_dir))
+
 for pkg in DATA_PACKAGES:
     if importlib.util.find_spec(pkg.split(".")[0]) is not None:
         try:

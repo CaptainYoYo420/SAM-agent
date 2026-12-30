@@ -27,6 +27,10 @@ jobs:
           ./venv/bin/python -m pip install --upgrade pip
           ./venv/bin/pip install -r requirements.txt pyinstaller
 
+      - name: Fetch bundled static ffmpeg & ffprobe binaries
+        working-directory: sam-os
+        run: python scripts/fetch_media_bins.py
+
       - name: Install WhatsApp QR bridge Node dependencies
         working-directory: sam-os/backend/channels/wa_bridge
         run: npm install --omit=dev
@@ -65,6 +69,11 @@ jobs:
           ./venv/Scripts/python.exe -m pip install --upgrade pip
           ./venv/Scripts/python.exe -m pip install -r requirements.txt pyinstaller
 
+      - name: Fetch bundled static ffmpeg & ffprobe binaries
+        working-directory: sam-os
+        shell: pwsh
+        run: python scripts/fetch_media_bins.py
+
       - name: Install WhatsApp QR bridge Node dependencies
         working-directory: sam-os/backend/channels/wa_bridge
         run: npm install --omit=dev
@@ -80,3 +89,46 @@ jobs:
           name: sam-os-windows
           path: |
             sam-os/dist/*.exe
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install ffmpeg via Homebrew & copy into resources/bin
+        working-directory: sam-os
+        run: |
+          brew install ffmpeg
+          python scripts/fetch_media_bins.py
+
+      - name: Install Python backend dependencies & PyInstaller
+        working-directory: sam-os/backend
+        run: |
+          python -m venv venv
+          ./venv/bin/python -m pip install --upgrade pip
+          ./venv/bin/pip install -r requirements.txt pyinstaller
+
+      - name: Install WhatsApp QR bridge Node dependencies
+        working-directory: sam-os/backend/channels/wa_bridge
+        run: npm install --omit=dev
+
+      - name: Install Electron dependencies & build frozen sidecar + macOS packages
+        working-directory: sam-os
+        run: |
+          npm install
+          npm run dist:mac
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sam-os-macos
+          path: |
+            sam-os/dist/*.dmg
+            sam-os/dist/*.zip
